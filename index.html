@@ -54,7 +54,7 @@ button:disabled:hover{filter:none}
 <body>
 <div id="stage"><div id="toast"></div></div>
 <aside>
-  <h1>Penumpukan box di pallet</h1>
+  <h1>Penumpukan koli gula di pallet</h1>
   <p class="sub" id="desc"></p>
 
   <label for="pal">Model pallet</label>
@@ -82,6 +82,7 @@ button:disabled:hover{filter:none}
       <button type="button" data-dir="depan">Depan</button>
       <button type="button" data-dir="belakang">Belakang</button>
     </div>
+    <label class="chk" style="margin-top:10px"><input type="checkbox" id="chkPalGap" checked> Beri jarak antar pallet (28 cm)</label>
     <div class="row">
       <button type="button" class="main" id="addPal">Tambah pallet</button>
       <button type="button" id="remPal" disabled>Hapus Pallet 1</button>
@@ -169,6 +170,8 @@ button:disabled:hover{filter:none}
   sun.position.set(6, 12, 5);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.bias = -0.0008;
+  sun.shadow.normalBias = 0.02;
   var sc = sun.shadow.camera;
   sc.left = -3; sc.right = 3; sc.top = 3; sc.bottom = -3; sc.near = 1; sc.far = 45;
   scene.add(sun);
@@ -236,7 +239,7 @@ button:disabled:hover{filter:none}
     p200: { width: 2.0, depth: 0.75, bw: 0.5, bd: 0.25, odd: PAT_200, even: rot180(PAT_200) }
   };
   var model = MODELS.p110;
-  var pallets = [{ id: 1, col: 0, row: 0, x: 0, z: 0, n: 0 }];
+  var pallets = [{ id: 1, col: 0, row: 0, gx: 0, gz: 0, x: 0, z: 0, n: 0 }];
   var nextPalId = 2;
   var nextKoli = 1;
   var palletObjs = [];
@@ -256,8 +259,8 @@ button:disabled:hover{filter:none}
   function syncPalletCoords() {
     var st = palletStep();
     pallets.forEach(function (pl) {
-      pl.x = pl.col * st.x;
-      pl.z = pl.row * st.z;
+      pl.x = pl.col * st.wid + pl.gx * PAL_GAP;
+      pl.z = pl.row * st.dep + pl.gz * PAL_GAP;
     });
   }
 
@@ -408,10 +411,27 @@ button:disabled:hover{filter:none}
     var showMulti = pallets.length > 1;
     palletDeckGeo = new THREE.BoxGeometry(wid, 0.022, dep);
     palletRunGeo = new THREE.BoxGeometry(0.09, PH - 0.022, dep);
-    var sx = wid / 2 + 0.06, sz = dep / 2 + 0.06, y = 0.012;
-    var lp = [-sx, y, -sz, sx, y, -sz, sx, y, -sz, sx, y, sz, sx, y, sz, -sx, y, sz, -sx, y, sz, -sx, y, -sz];
-    var borderGeo = new THREE.BufferGeometry();
-    borderGeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+    var y = 0.012;
+
+    function sideClearance(pl, idx, dir) {
+      var minGap = Infinity;
+      for (var i = 0; i < pallets.length; i++) {
+        if (i === idx) continue;
+        var o = pallets[i];
+        if (dir === 'l' || dir === 'r') {
+          if (Math.abs(o.z - pl.z) >= dep - 0.01) continue;
+          var dx = o.x - pl.x;
+          if (dir === 'r' && dx > 0) minGap = Math.min(minGap, dx - wid);
+          if (dir === 'l' && dx < 0) minGap = Math.min(minGap, -dx - wid);
+        } else {
+          if (Math.abs(o.x - pl.x) >= wid - 0.01) continue;
+          var dz = o.z - pl.z;
+          if (dir === 'f' && dz > 0) minGap = Math.min(minGap, dz - dep);
+          if (dir === 'b' && dz < 0) minGap = Math.min(minGap, -dz - dep);
+        }
+      }
+      return Math.max(0, minGap);
+    }
 
     pallets.forEach(function (pl, idx) {
       var pg = new THREE.Group();
@@ -430,8 +450,19 @@ button:disabled:hover{filter:none}
       });
       scene.add(pg); palletObjs.push(pg);
 
+      var gL = sideClearance(pl, idx, 'l');
+      var gR = sideClearance(pl, idx, 'r');
+      var gB = sideClearance(pl, idx, 'b');
+      var gF = sideClearance(pl, idx, 'f');
+      var x0 = -(wid / 2 + (gL < Infinity ? Math.min(0.06, Math.max(0.002, gL / 2 - 0.003)) : 0.06));
+      var x1 =  (wid / 2 + (gR < Infinity ? Math.min(0.06, Math.max(0.002, gR / 2 - 0.003)) : 0.06));
+      var z0 = -(dep / 2 + (gB < Infinity ? Math.min(0.06, Math.max(0.002, gB / 2 - 0.003)) : 0.06));
+      var z1 =  (dep / 2 + (gF < Infinity ? Math.min(0.06, Math.max(0.002, gF / 2 - 0.003)) : 0.06));
+      var lp = [x0, y, z0, x1, y, z0, x1, y, z0, x1, y, z1, x1, y, z1, x0, y, z1, x0, y, z1, x0, y, z0];
+      var lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
       var isActive = showMulti && idx === selectedPal;
-      var ls = new THREE.LineSegments(borderGeo, isActive ? activeLineMat : lineMat);
+      var ls = new THREE.LineSegments(lg, isActive ? activeLineMat : lineMat);
       ls.position.set(pl.x, isActive ? 0.003 : 0, pl.z);
       scene.add(ls); palletObjs.push(ls); palletBorderLines.push(ls);
 
@@ -439,7 +470,13 @@ button:disabled:hover{filter:none}
         var bMat = new THREE.MeshBasicMaterial({ map: getBadgeTex('P' + pl.id), transparent: true, depthWrite: false });
         var badge = new THREE.Mesh(badgeGeo, bMat);
         badge.rotation.x = -Math.PI / 2;
-        badge.position.set(pl.x, 0.016, pl.z + dep / 2 + 0.135);
+        var bx = pl.x, bz = pl.z + dep / 2 + 0.135;
+        if (gF < 0.22) {
+          if (gB >= 0.22) bz = pl.z - dep / 2 - 0.135;
+          else if (gR >= 0.26) { bx = pl.x + wid / 2 + 0.2; bz = pl.z; }
+          else if (gL >= 0.26) { bx = pl.x - wid / 2 - 0.2; bz = pl.z; }
+        }
+        badge.position.set(bx, 0.016, bz);
         scene.add(badge); palletObjs.push(badge);
       }
     });
@@ -449,15 +486,17 @@ button:disabled:hover{filter:none}
   }
   buildPallets();
 
-  // InstancedMesh box & gabungan garis tepi (jauh lebih ringan untuk banyak pallet)
+  // InstancedMesh box per warna kardus (tanpa instanceColor agar tidak pernah render hitam di Three.js r128)
   var geoH = null, geoV = null;
-  var boxInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
-  var shadeColors = [0xd0a874, 0xc79d66, 0xbf935c].map(function (c) { return new THREE.Color(c); });
+  var shadeHexes = [0xd0a874, 0xc79d66, 0xbf935c];
+  var shadeMats = shadeHexes.map(function (c) {
+    return new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 });
+  });
   var edgeMat = new THREE.LineBasicMaterial({ color: 0x4a3720, transparent: true, opacity: 0.5 });
 
-  var instCap = 512;
-  var instH = null, instV = null;
-  var boxesH = [], boxesV = [];
+  var instCap = 256;
+  var instGrid = [[null, null, null], [null, null, null]];
+  var boxBuckets = [[[], [], []], [[], [], []]];
   var _mat4 = new THREE.Matrix4();
 
   var edgeCap = 512;
@@ -470,17 +509,23 @@ button:disabled:hover{filter:none}
   edgeLines.frustumCulled = false;
   scene.add(edgeLines);
 
-  function createInstancedPair() {
-    if (instH) { scene.remove(instH); if (instH.dispose) instH.dispose(); }
-    if (instV) { scene.remove(instV); if (instV.dispose) instV.dispose(); }
-    instH = new THREE.InstancedMesh(geoH, boxInstMat, instCap);
-    instV = new THREE.InstancedMesh(geoV, boxInstMat, instCap);
-    instH.count = 0; instV.count = 0;
-    instH.castShadow = true; instH.receiveShadow = true; instH.frustumCulled = false;
-    instV.castShadow = true; instV.receiveShadow = true; instV.frustumCulled = false;
-    instH.setColorAt(0, shadeColors[0]);
-    instV.setColorAt(0, shadeColors[0]);
-    scene.add(instH); scene.add(instV);
+  function createInstancedBuckets() {
+    for (var oi = 0; oi < 2; oi++) {
+      var geo = oi === 0 ? geoH : geoV;
+      for (var s = 0; s < 3; s++) {
+        var prev = instGrid[oi][s];
+        if (prev) { scene.remove(prev); if (prev.dispose) prev.dispose(); }
+        var im = new THREE.InstancedMesh(geo, shadeMats[s], instCap);
+        im.count = 0;
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.frustumCulled = false;
+        im.userData.orientIdx = oi;
+        im.userData.shadeIdx = s;
+        instGrid[oi][s] = im;
+        scene.add(im);
+      }
+    }
   }
 
   function setBox(bw, bd) {
@@ -489,7 +534,7 @@ button:disabled:hover{filter:none}
     if (geoV) geoV.dispose();
     geoH = new THREE.BoxGeometry(BW - G, BH - G, BD - G);
     geoV = new THREE.BoxGeometry(BD - G, BH - G, BW - G);
-    createInstancedPair();
+    createInstancedBuckets();
   }
   setBox(0.55, 0.275);
 
@@ -622,9 +667,9 @@ button:disabled:hover{filter:none}
     var hy = (BH - G) / 2;
     var k = BW / 0.55;
     // Rasio 4:1 agar cocok dengan sel atlas 128x32 tanpa distorsi
-    var topW = 0.42 * k, topH = 0.105 * k;
-    var longW = 0.28 * k, longH = 0.07 * k;
-    var shortW = 0.21 * k, shortH = 0.0525 * k;
+    var topW = 0.44 * k, topH = 0.11 * k;
+    var longW = 0.32 * k, longH = 0.08 * k;
+    var shortW = 0.22 * k, shortH = 0.055 * k;
     var zw = o === 'h' ? longW : shortW, zh = o === 'h' ? longH : shortH;
     var xw = o === 'h' ? shortW : longW, xh = o === 'h' ? shortH : longH;
 
@@ -656,7 +701,8 @@ button:disabled:hover{filter:none}
   }
 
   function updateBoxVisual(box) {
-    var inst = box.o === 'h' ? instH : instV;
+    var oi = box.o === 'h' ? 0 : 1;
+    var inst = instGrid[oi][box.shade];
     _mat4.makeTranslation(box.x, box.y, box.z);
     inst.setMatrixAt(box.instIdx, _mat4);
     inst.instanceMatrix.needsUpdate = true;
@@ -685,32 +731,41 @@ button:disabled:hover{filter:none}
     page.geo.setDrawRange(0, page.count * IDXS_PER_BOX);
   }
 
+  function maxBucketCount() {
+    var m = 0;
+    for (var oi = 0; oi < 2; oi++) {
+      for (var s = 0; s < 3; s++) {
+        if (boxBuckets[oi][s].length > m) m = boxBuckets[oi][s].length;
+      }
+    }
+    return m;
+  }
+
   function rebuildAllBoxVisuals() {
     var total = history.length;
-    if (total > instCap) {
-      while (instCap < total) instCap *= 2;
-      createInstancedPair();
+    var needed = Math.ceil(total / 2) + 16;
+    if (needed > instCap) {
+      while (instCap < needed) instCap *= 2;
+      createInstancedBuckets();
     }
     ensureEdgeCap(Math.max(1, total));
-    boxesH = [];
-    boxesV = [];
+    boxBuckets = [[[], [], []], [[], [], []]];
     clearLabelPages();
 
     for (var i = 0; i < total; i++) {
       var box = history[i];
-      if (box.o === 'h') {
-        box.instIdx = boxesH.length;
-        boxesH.push(box);
-        _mat4.makeTranslation(box.x, box.y, box.z);
-        instH.setMatrixAt(box.instIdx, _mat4);
-        instH.setColorAt(box.instIdx, shadeColors[box.shade]);
-      } else {
-        box.instIdx = boxesV.length;
-        boxesV.push(box);
-        _mat4.makeTranslation(box.x, box.y, box.z);
-        instV.setMatrixAt(box.instIdx, _mat4);
-        instV.setColorAt(box.instIdx, shadeColors[box.shade]);
+      var oi = box.o === 'h' ? 0 : 1;
+      var bucket = boxBuckets[oi][box.shade];
+      box.instIdx = bucket.length;
+      bucket.push(box);
+      if (bucket.length > instCap) {
+        while (instCap < bucket.length) instCap *= 2;
+        createInstancedBuckets();
+        return rebuildAllBoxVisuals();
       }
+      _mat4.makeTranslation(box.x, box.y, box.z);
+      instGrid[oi][box.shade].setMatrixAt(box.instIdx, _mat4);
+
       box.edgeIdx = i;
       var hx = (box.o === 'h' ? BW : BD) / 2 - G / 2;
       var hz = (box.o === 'h' ? BD : BW) / 2 - G / 2;
@@ -718,12 +773,13 @@ button:disabled:hover{filter:none}
       appendBoxLabel(box);
     }
 
-    instH.count = boxesH.length;
-    instV.count = boxesV.length;
-    instH.instanceMatrix.needsUpdate = true;
-    instV.instanceMatrix.needsUpdate = true;
-    if (instH.instanceColor) instH.instanceColor.needsUpdate = true;
-    if (instV.instanceColor) instV.instanceColor.needsUpdate = true;
+    for (var oIdx = 0; oIdx < 2; oIdx++) {
+      for (var sIdx = 0; sIdx < 3; sIdx++) {
+        var im = instGrid[oIdx][sIdx];
+        im.count = boxBuckets[oIdx][sIdx].length;
+        im.instanceMatrix.needsUpdate = true;
+      }
+    }
     edgeGeo.setDrawRange(0, total * 24);
     edgeAttr.needsUpdate = true;
     requestRender(true);
@@ -735,26 +791,43 @@ button:disabled:hover{filter:none}
     if (runTimer) { clearTimeout(runTimer); runTimer = null; }
   }
 
-  function hasPalletAt(col, row) {
-    return pallets.some(function (pl) { return pl.col === col && pl.row === row; });
-  }
-
   function addPallet(dir) {
     var ref = pallets[selectedPal] || pallets[0];
     var off = DIR_OFFSETS[dir] || DIR_OFFSETS.kanan;
+    var useGap = $('chkPalGap').checked;
+    var stepG = useGap ? 1 : 0;
+    var st = palletStep(), wid = st.wid, dep = st.dep;
     var col = ref.col + off[0];
     var row = ref.row + off[1];
-    while (hasPalletAt(col, row)) {
-      col += off[0];
-      row += off[1];
+    var gx = ref.gx + off[0] * stepG;
+    var gz = ref.gz + off[1] * stepG;
+
+    var guard = 0;
+    while (guard++ < 200) {
+      var tx = col * wid + gx * PAL_GAP;
+      var tz = row * dep + gz * PAL_GAP;
+      var hit = null;
+      for (var i = 0; i < pallets.length; i++) {
+        var o = pallets[i];
+        if (Math.abs(o.x - tx) < wid - 0.01 && Math.abs(o.z - tz) < dep - 0.01) {
+          hit = o;
+          break;
+        }
+      }
+      if (!hit) break;
+      col = hit.col + off[0];
+      row = hit.row + off[1];
+      gx = hit.gx + off[0] * stepG;
+      gz = hit.gz + off[1] * stepG;
     }
+
     var newId = nextPalId++;
-    pallets.push({ id: newId, col: col, row: row, x: 0, z: 0, n: 0 });
+    pallets.push({ id: newId, col: col, row: row, gx: gx, gz: gz, x: 0, z: 0, n: 0 });
     selectedPal = pallets.length - 1;
     buildPallets();
     updateEnvironment(true);
     updateStats();
-    toast('Pallet ' + newId + ' ditambahkan di sebelah ' + DIR_LABELS[dir]);
+    toast('Pallet ' + newId + ' ditambahkan di sebelah ' + DIR_LABELS[dir] + (useGap ? ' (dengan jarak)' : ' (tanpa jarak)'));
   }
 
   function removePallet() {
@@ -788,10 +861,12 @@ button:disabled:hover{filter:none}
     var pl = pallets[p];
     if (pl.n >= cap) { toast('Pallet ' + pl.id + ' sudah penuh'); return false; }
 
-    var needGrow = history.length + 1 > instCap;
     var layer = Math.floor(pl.n / PER_LAYER);
     var slot = (layer % 2 === 0 ? model.odd : model.even)[pl.n % PER_LAYER];
     var x = slot[0], z = slot[1], o = slot[2];
+    var shade = (layer + pl.n) % 3;
+    var oi = o === 'h' ? 0 : 1;
+    var needGrow = boxBuckets[oi][shade].length + 1 > instCap;
     var ty = PH + layer * BH + BH / 2;
     var box = {
       p: p,
@@ -800,7 +875,7 @@ button:disabled:hover{filter:none}
       y: ty + 3,
       z: pl.z + z,
       ty: ty,
-      shade: (layer + pl.n) % 3,
+      shade: shade,
       koli: nextKoli++,
       instIdx: 0,
       edgeIdx: history.length,
@@ -815,25 +890,15 @@ button:disabled:hover{filter:none}
       rebuildAllBoxVisuals();
     } else {
       ensureEdgeCap(history.length);
-      if (o === 'h') {
-        box.instIdx = boxesH.length;
-        boxesH.push(box);
-        instH.count = boxesH.length;
-        _mat4.makeTranslation(box.x, box.y, box.z);
-        instH.setMatrixAt(box.instIdx, _mat4);
-        instH.setColorAt(box.instIdx, shadeColors[box.shade]);
-        instH.instanceMatrix.needsUpdate = true;
-        if (instH.instanceColor) instH.instanceColor.needsUpdate = true;
-      } else {
-        box.instIdx = boxesV.length;
-        boxesV.push(box);
-        instV.count = boxesV.length;
-        _mat4.makeTranslation(box.x, box.y, box.z);
-        instV.setMatrixAt(box.instIdx, _mat4);
-        instV.setColorAt(box.instIdx, shadeColors[box.shade]);
-        instV.instanceMatrix.needsUpdate = true;
-        if (instV.instanceColor) instV.instanceColor.needsUpdate = true;
-      }
+      var bucket = boxBuckets[oi][shade];
+      var inst = instGrid[oi][shade];
+      box.instIdx = bucket.length;
+      bucket.push(box);
+      inst.count = bucket.length;
+      _mat4.makeTranslation(box.x, box.y, box.z);
+      inst.setMatrixAt(box.instIdx, _mat4);
+      inst.instanceMatrix.needsUpdate = true;
+
       var hx = (o === 'h' ? BW : BD) / 2 - G / 2;
       var hz = (o === 'h' ? BD : BW) / 2 - G / 2;
       writeBoxEdges(box.edgeIdx, box.x, box.y, box.z, hx, (BH - G) / 2, hz);
@@ -941,7 +1006,7 @@ button:disabled:hover{filter:none}
     renderer.shadowMap.enabled = showShadows;
     sun.castShadow = showShadows;
     floorMat.needsUpdate = true;
-    boxInstMat.needsUpdate = true;
+    shadeMats.forEach(function (m) { m.needsUpdate = true; });
     woodMat.needsUpdate = true;
     requestRender(showShadows);
   };
@@ -957,7 +1022,7 @@ button:disabled:hover{filter:none}
   $('addPal').onclick = function () { addPallet(selectedDir); };
   $('remPal').onclick = removePallet;
 
-  // Klik pallet atau box di area 3D untuk memilih pallet aktif (hemat: hanya 2 InstancedMesh + deck pallet)
+  // Klik pallet atau box di area 3D untuk memilih pallet aktif (hemat: InstancedMesh + deck pallet)
   var raycaster = new THREE.Raycaster();
   var pointer = new THREE.Vector2();
   var downPos = null;
@@ -974,15 +1039,18 @@ button:disabled:hover{filter:none}
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
     var targets = palletPickTargets.slice();
-    if (instH && instH.count > 0) targets.push(instH);
-    if (instV && instV.count > 0) targets.push(instV);
+    for (var oi = 0; oi < 2; oi++) {
+      for (var s = 0; s < 3; s++) {
+        var im = instGrid[oi][s];
+        if (im && im.count > 0) targets.push(im);
+      }
+    }
     var hits = raycaster.intersectObjects(targets, false);
     if (hits.length) {
       var h = hits[0], idx;
-      if (h.object === instH && typeof h.instanceId === 'number' && boxesH[h.instanceId]) {
-        idx = boxesH[h.instanceId].p;
-      } else if (h.object === instV && typeof h.instanceId === 'number' && boxesV[h.instanceId]) {
-        idx = boxesV[h.instanceId].p;
+      if (typeof h.object.userData.orientIdx === 'number' && typeof h.instanceId === 'number') {
+        var bList = boxBuckets[h.object.userData.orientIdx][h.object.userData.shadeIdx];
+        if (bList && bList[h.instanceId]) idx = bList[h.instanceId].p;
       } else {
         idx = h.object.userData.palletIndex;
       }
@@ -1000,14 +1068,19 @@ button:disabled:hover{filter:none}
     runN(cap - target.n, 30, selectedPal);
   };
   var DESC = {
-    p110: 'Pallet 110 × 110 cm, 8 box per layer (55 × 27,5 × 11 cm). Layer ganjil: 2 box tegak di tiap sisi dan 4 box melintang di tengah. Layer genap: 2 box melintang di atas dan bawah, 4 box tegak di tengah.',
+    p110: '',
     p120: 'Pallet model 110 × 120, 10 box per layer (55 × 27,5 × 11 cm). Layer ganjil: 2 box melintang di atas, lalu 2 baris berisi 4 box tegak. Layer genap: pola yang sama diputar 180°. Tampilan pallet dibuat sama luas dengan susunan box (110 × 137,5 cm).',
     p50: 'Pallet model 110 × 50, 4 box per layer (55 × 27,5 × 11 cm). Layer ganjil: 2 baris × 2 box melintang. Layer genap: 4 box tegak berjajar. Tampilan pallet dibuat sama luas dengan susunan box (110 × 55 cm).',
     p100: 'Pallet 100 × 75 cm, 6 box per layer (50 × 25 × 11 cm). Layer ganjil: 2 box melintang di atas dan 4 box tegak di bawah. Layer genap: pola yang sama diputar 180°.',
     p150: 'Pallet 150 × 75 cm, 9 box per layer (50 × 25 × 11 cm). Layer ganjil: 3 box melintang di atas dan 6 box tegak di bawah. Layer genap: pola yang sama diputar 180°.',
     p200: 'Pallet 200 × 75 cm, 12 box per layer (50 × 25 × 11 cm). Layer ganjil: 4 box melintang di atas dan 8 box tegak di bawah. Layer genap: pola yang sama diputar 180°.'
   };
-  function setDesc() { $('desc').textContent = DESC[$('pal').value]; }
+  function setDesc() {
+    var el = $('desc');
+    var t = DESC[$('pal').value] || '';
+    el.textContent = t;
+    el.style.display = t ? '' : 'none';
+  }
   $('pal').onchange = function () {
     clearAll();
     model = MODELS[this.value];
