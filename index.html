@@ -190,7 +190,7 @@ button:disabled:hover{filter:none}
   scene.add(sun.target);
 
   // Lantai
-  var floorMat = new THREE.MeshStandardMaterial({ color: 0x9c978d, roughness: 0.95 });
+  var floorMat = new THREE.MeshStandardMaterial({ color: 0x93989c, roughness: 0.96 });
   var floorW = 4, floorD = 4;
   var floor = new THREE.Mesh(new THREE.PlaneGeometry(floorW, floorD), floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -272,6 +272,7 @@ button:disabled:hover{filter:none}
   var nextPalId = 2;
   var nextKoli = 1;
   var palletObjs = [];
+  var palletGroups = [];
   var palletBorderLines = [];
   var palletPickTargets = [];
   var palletGeoCache = {};
@@ -304,8 +305,8 @@ button:disabled:hover{filter:none}
     var minX = b.minX - 1.4, maxX = b.maxX + 1.4;
     var minZ = b.minZ - 1.4, maxZ = b.maxZ + 1.4;
     if (typeof showAdmin !== 'undefined' && showAdmin && typeof adminGoal !== 'undefined' && adminGoal) {
-      minX = Math.min(minX, adminGoal.x - 1.1);
-      maxX = Math.max(maxX, adminGoal.x + 1.1);
+      minX = Math.min(minX, adminGoal.x - 1.5);
+      maxX = Math.max(maxX, adminGoal.x + 1.5);
       minZ = Math.min(minZ, adminGoal.z - 1.1);
       maxZ = Math.max(maxZ, adminGoal.z + 1.1);
     }
@@ -388,6 +389,7 @@ button:disabled:hover{filter:none}
       });
     });
     palletObjs = [];
+    palletGroups = [];
     palletBorderLines = [];
     palletPickTargets = [];
   }
@@ -414,6 +416,7 @@ button:disabled:hover{filter:none}
   }
 
   function selectPallet(idx) {
+    if (typeof finalizePendingSmash === 'function') finalizePendingSmash();
     if (typeof idx !== 'number' || idx < 0 || idx >= pallets.length || idx === selectedPal) return;
     selectedPal = idx;
     updatePalletSelectionVisuals();
@@ -525,7 +528,7 @@ button:disabled:hover{filter:none}
         pg.add(run);
         palletPickTargets.push(run);
       });
-      scene.add(pg); palletObjs.push(pg);
+      scene.add(pg); palletObjs.push(pg); palletGroups.push(pg);
 
       var gL = sideClearance(pl, idx, 'l', wid, dep);
       var gR = sideClearance(pl, idx, 'r', wid, dep);
@@ -705,11 +708,132 @@ button:disabled:hover{filter:none}
   heldBox.scale.set(BW / 0.55, 1, BD / 0.275);
   heldBox.visible = false;
   armRig.add(heldBox);
+
+  // Palu godam (sledgehammer) untuk animasi menghancurkan pallet saat hapus
+  var hammerMats = {
+    handle: new THREE.MeshStandardMaterial({ color: 0x8f6438, roughness: 0.88 }),
+    grip: new THREE.MeshStandardMaterial({ color: 0x26221e, roughness: 0.90 }),
+    iron: new THREE.MeshStandardMaterial({ color: 0x454b54, roughness: 0.48, metalness: 0.60 }),
+    face: new THREE.MeshStandardMaterial({ color: 0x7e8792, roughness: 0.34, metalness: 0.72 })
+  };
+  var hammer = new THREE.Group();
+  hammer.position.set(0, -0.49, 0.045);
+  hammer.add(makeWorkerPart(new THREE.CylinderGeometry(0.026, 0.028, 0.74, 8), hammerMats.handle, 0, -0.27, 0));
+  hammer.add(makeWorkerPart(new THREE.CylinderGeometry(0.032, 0.032, 0.16, 8), hammerMats.grip, 0, 0.02, 0));
+  hammer.add(makeWorkerPart(new THREE.BoxGeometry(0.14, 0.145, 0.28), hammerMats.iron, 0, -0.62, 0));
+  hammer.add(makeWorkerPart(new THREE.BoxGeometry(0.12, 0.125, 0.024), hammerMats.face, 0, -0.62, 0.148));
+  hammer.add(makeWorkerPart(new THREE.BoxGeometry(0.12, 0.125, 0.024), hammerMats.face, 0, -0.62, -0.148));
+  hammer.visible = false;
+  armRig.add(hammer);
+
   workerBody.add(armRig);
   worker.add(workerBody);
   scene.add(worker);
 
+  // Pool serpihan kayu/kardus saat palu menghantam pallet (tanpa alokasi di render loop)
+  var debrisGroup = new THREE.Group();
+  scene.add(debrisGroup);
+  var debrisGeo = new THREE.BoxGeometry(0.09, 0.045, 0.12);
+  var debrisMats = [woodMat, shadeMats[0], shadeMats[2]];
+  var debrisPool = [];
+  for (var dIdx = 0; dIdx < 36; dIdx++) {
+    var dm = new THREE.Mesh(debrisGeo, debrisMats[dIdx % debrisMats.length]);
+    dm.visible = false;
+    debrisGroup.add(dm);
+    debrisPool.push({
+      mesh: dm, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, rz: 0, life: 0, maxLife: 0.7
+    });
+  }
+  var debrisActive = false;
+  var palletShakeTimer = 0;
+  var palletShakeTarget = -1; // -2 berarti semua pallet bergetar
+
+  function spawnDebrisBurst(x, y, z, count, spread) {
+    var spawned = 0;
+    for (var i = 0; i < debrisPool.length && spawned < count; i++) {
+      var d = debrisPool[i];
+      if (d.life > 0) continue;
+      var ang = Math.random() * Math.PI * 2;
+      var spd = (0.7 + Math.random() * 1.9) * (spread || 1);
+      d.mesh.position.set(
+        x + (Math.random() - 0.5) * 0.55,
+        y + (Math.random() - 0.25) * 0.35,
+        z + (Math.random() - 0.5) * 0.55
+      );
+      d.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      d.mesh.scale.set(0.65 + Math.random() * 0.9, 0.65 + Math.random() * 0.9, 0.65 + Math.random() * 0.9);
+      d.mesh.visible = true;
+      d.vx = Math.cos(ang) * spd;
+      d.vy = 1.9 + Math.random() * 2.5;
+      d.vz = Math.sin(ang) * spd;
+      d.rx = (Math.random() - 0.5) * 12;
+      d.ry = (Math.random() - 0.5) * 12;
+      d.rz = (Math.random() - 0.5) * 12;
+      d.maxLife = 0.52 + Math.random() * 0.34;
+      d.life = d.maxLife;
+      spawned++;
+    }
+    if (spawned > 0) { debrisActive = true; needsRender = true; }
+  }
+
+  function updateDebris(dt) {
+    if (palletShakeTimer > 0) {
+      palletShakeTimer = Math.max(0, palletShakeTimer - dt);
+      var shakeAmp = palletShakeTimer > 0 ? Math.sin(palletShakeTimer * 55) * (palletShakeTimer / 0.22) * 0.05 : 0;
+      for (var gi = 0; gi < palletGroups.length; gi++) {
+        var pg = palletGroups[gi];
+        if (!pg) continue;
+        if (palletShakeTarget === -2 || gi === palletShakeTarget) {
+          pg.rotation.z = shakeAmp;
+          pg.position.y = Math.abs(shakeAmp) * 0.25;
+        }
+      }
+      if (palletShakeTimer === 0) {
+        palletShakeTarget = -1;
+        for (var rj = 0; rj < palletGroups.length; rj++) {
+          if (palletGroups[rj]) { palletGroups[rj].rotation.z = 0; palletGroups[rj].position.y = 0; }
+        }
+      }
+      needsRender = true;
+      if (showShadows) shadowDirty = true;
+    }
+
+    if (!debrisActive) return;
+    var alive = 0;
+    for (var i = 0; i < debrisPool.length; i++) {
+      var d = debrisPool[i];
+      if (d.life <= 0) continue;
+      d.life -= dt;
+      if (d.life <= 0) {
+        d.life = 0;
+        d.mesh.visible = false;
+        continue;
+      }
+      d.vy -= 9.8 * dt;
+      d.mesh.position.x += d.vx * dt;
+      d.mesh.position.y += d.vy * dt;
+      d.mesh.position.z += d.vz * dt;
+      if (d.mesh.position.y < 0.025) {
+        d.mesh.position.y = 0.025;
+        d.vy = Math.abs(d.vy) * 0.32;
+        d.vx *= 0.68;
+        d.vz *= 0.68;
+      }
+      d.mesh.rotation.x += d.rx * dt;
+      d.mesh.rotation.y += d.ry * dt;
+      d.mesh.rotation.z += d.rz * dt;
+      if (d.life < 0.18) {
+        var scD = Math.max(0.05, d.life / 0.18);
+        d.mesh.scale.set(scD, scD, scD);
+      }
+      alive++;
+    }
+    debrisActive = alive > 0;
+    needsRender = true;
+  }
+
   var WORKER_ANIM_DUR = 0.50;
+  var SMASH_DUR = 0.96;
   var CHAR_PAD = 0.34;
   var workerGoal = { x: -1.03, z: 0 };
   var workerPath = [];
@@ -717,6 +841,9 @@ button:disabled:hover{filter:none}
   var workerTargetY = PH + BH / 2;
   var workerAnimTimer = 0;
   var workerPending = null;
+  var workerBesideAdmin = false;
+  var workerGoToAdminAfterAnim = false;
+  var smashState = null;
   var workerWalkPhase = 0;
   var workerWasMoving = false;
   var workerShadowTick = 0;
@@ -979,7 +1106,73 @@ button:disabled:hover{filter:none}
     return { x: esc.x, z: esc.z };
   }
 
+  function getWorkerBesideAdminSpot() {
+    var base = (typeof getAdminSpot === 'function') ? getAdminSpot() : { x: 0, z: 2.55, lookX: 0, lookZ: 0 };
+    var ax = (typeof adminGoal !== 'undefined' && adminGoal) ? adminGoal.x : base.x;
+    var az = (typeof adminGoal !== 'undefined' && adminGoal) ? adminGoal.z : base.z;
+    var lx = (typeof adminLook !== 'undefined' && adminLook) ? adminLook.x : base.lookX;
+    var lz = (typeof adminLook !== 'undefined' && adminLook) ? adminLook.z : base.lookZ;
+    var rects = getPalletRects(CHAR_PAD);
+    var offset = 0.72;
+    var cands = [
+      { x: ax - offset, z: az },
+      { x: ax + offset, z: az },
+      { x: ax - offset, z: az + 0.45 },
+      { x: ax + offset, z: az + 0.45 }
+    ];
+    for (var i = 0; i < cands.length; i++) {
+      if (!isPointBlocked(cands[i].x, cands[i].z, rects)) {
+        return { x: cands[i].x, z: cands[i].z, lookX: lx, lookZ: lz };
+      }
+    }
+    var esc = escapeBlockedPoint(ax - offset, az, rects);
+    return { x: esc.x, z: esc.z, lookX: lx, lookZ: lz };
+  }
+
+  function moveWorkerBesideAdmin(instant) {
+    if (!showWorker) {
+      workerBesideAdmin = false;
+      workerGoToAdminAfterAnim = false;
+      return;
+    }
+    var sp = getWorkerBesideAdminSpot();
+    workerBesideAdmin = true;
+    workerGoToAdminAfterAnim = false;
+    workerGoal = { x: sp.x, z: sp.z };
+    workerFaceX = sp.lookX;
+    workerFaceZ = sp.lookZ;
+    workerPending = null;
+    if (instant || reduce) {
+      worker.position.set(sp.x, 0, sp.z);
+      worker.rotation.y = Math.atan2(workerFaceX - worker.position.x, workerFaceZ - worker.position.z);
+      workerPath = [];
+      leftLeg.rotation.x = 0;
+      rightLeg.rotation.x = 0;
+      workerBody.rotation.x = 0;
+      armRig.rotation.x = -0.18;
+      heldBox.visible = false;
+      workerAnimTimer = 0;
+    } else {
+      workerPath = computeAvoidPath(worker.position.x, worker.position.z, workerGoal.x, workerGoal.z);
+    }
+    requestRender(showShadows);
+  }
+
+  function scheduleWorkerToAdmin() {
+    if (!showWorker) return;
+    if (reduce) {
+      moveWorkerBesideAdmin(true);
+      return;
+    }
+    workerGoToAdminAfterAnim = true;
+    if (workerAnimTimer === 0 && !workerPending) {
+      moveWorkerBesideAdmin(false);
+    }
+  }
+
   function moveWorkerToPallet(palIdx, instant) {
+    workerBesideAdmin = false;
+    workerGoToAdminAfterAnim = false;
     if (!pallets.length) {
       workerGoal = { x: -1.03, z: 0 };
       workerFaceX = 0; workerFaceZ = 0;
@@ -1022,6 +1215,8 @@ button:disabled:hover{filter:none}
 
   function triggerWorkerPlace(pl, tx, ty, tz) {
     if (!showWorker || reduce) return;
+    workerBesideAdmin = false;
+    workerGoToAdminAfterAnim = false;
     // Biarkan siklus animasi yang sedang berjalan selesai tenang (tidak gedek-gedek saat tambah banyak box)
     if (workerAnimTimer > 0) {
       workerPending = { pl: pl, tx: tx, ty: ty, tz: tz };
@@ -1040,6 +1235,65 @@ button:disabled:hover{filter:none}
     needsRender = true;
   }
 
+  function finalizePendingSmash() {
+    if (!smashState) return;
+    var st = smashState;
+    smashState = null;
+    hammer.visible = false;
+    workerBody.rotation.x = 0;
+    armRig.rotation.x = -0.18;
+    leftLeg.rotation.x = 0;
+    rightLeg.rotation.x = 0;
+    if (!st.executed) {
+      st.executed = true;
+      if (st.mode === 'all') executeRemoveAllPallets();
+      else executeRemovePallet(st.palIdx);
+    }
+  }
+
+  function startSmashRemove(mode, palIdx) {
+    if (smashState) finalizePendingSmash();
+    if (!showWorker || reduce) {
+      if (mode === 'all') executeRemoveAllPallets();
+      else executeRemovePallet(palIdx);
+      return;
+    }
+    var fx = 0, fz = 0, ty = PH + 0.35;
+    if (mode === 'all') {
+      var b = getLayoutBounds();
+      fx = b.cx; fz = b.cz;
+      var active = pallets[selectedPal] || pallets[0];
+      if (active) ty = PH + Math.max(1, Math.ceil(active.n / getPalletSpec(active).perLayer)) * BH * 0.55;
+    } else {
+      var pl = pallets[palIdx];
+      if (!pl) return;
+      fx = pl.x; fz = pl.z;
+      ty = PH + Math.max(1, Math.ceil(pl.n / getPalletSpec(pl).perLayer)) * BH * 0.55;
+    }
+    workerPath = [];
+    workerPending = null;
+    workerBesideAdmin = false;
+    workerGoToAdminAfterAnim = false;
+    workerAnimTimer = 0;
+    heldBox.visible = false;
+    hammer.visible = true;
+    workerFaceX = fx;
+    workerFaceZ = fz;
+    worker.rotation.y = Math.atan2(fx - worker.position.x, fz - worker.position.z);
+    smashState = {
+      mode: mode,
+      palIdx: palIdx,
+      t: 0,
+      hit1: false,
+      hit2: false,
+      executed: false,
+      tx: fx,
+      ty: ty,
+      tz: fz
+    };
+    needsRender = true;
+  }
+
   var workerWalkState = { phase: 0 };
   function updateWorker(dt) {
     if (!showWorker) {
@@ -1047,6 +1301,86 @@ button:disabled:hover{filter:none}
       return;
     }
     var active = false;
+
+    if (smashState) {
+      smashState.t += dt;
+      var sp = Math.min(1, smashState.t / SMASH_DUR);
+      var targetArm = -0.18, targetBend = 0;
+      if (sp < 0.24) {
+        var u1 = sp / 0.24;
+        var e1 = u1 * u1 * (3 - 2 * u1);
+        targetArm = -0.18 + (-2.62 + 0.18) * e1;
+        targetBend = -0.18 * e1;
+      } else if (sp < 0.34) {
+        var u2 = (sp - 0.24) / 0.10;
+        var e2 = u2 * u2;
+        targetArm = -2.62 + (-0.82 + 2.62) * e2;
+        targetBend = -0.18 + 0.60 * e2;
+      } else if (sp < 0.44) {
+        targetArm = -0.82 - (sp - 0.34) * 1.4;
+        targetBend = 0.42 - (sp - 0.34) * 1.2;
+      } else if (sp < 0.66) {
+        var u3 = (sp - 0.44) / 0.22;
+        var e3 = u3 * u3 * (3 - 2 * u3);
+        targetArm = -0.96 + (-2.72 + 0.96) * e3;
+        targetBend = 0.30 + (-0.22 - 0.30) * e3;
+      } else if (sp < 0.76) {
+        var u4 = (sp - 0.66) / 0.10;
+        var e4 = u4 * u4;
+        targetArm = -2.72 + (-0.78 + 2.72) * e4;
+        targetBend = -0.22 + 0.68 * e4;
+      } else {
+        var u5 = (sp - 0.76) / 0.24;
+        var e5 = u5 * u5 * (3 - 2 * u5);
+        targetArm = -0.78 + (-0.18 + 0.78) * e5;
+        targetBend = 0.46 * (1 - e5);
+      }
+
+      if (!smashState.hit1 && sp >= 0.34) {
+        smashState.hit1 = true;
+        spawnDebrisBurst(smashState.tx, smashState.ty, smashState.tz, 14, 1.0);
+        palletShakeTimer = 0.22;
+        palletShakeTarget = smashState.mode === 'all' ? -2 : smashState.palIdx;
+      }
+      if (!smashState.hit2 && sp >= 0.76) {
+        smashState.hit2 = true;
+        if (smashState.mode === 'all') {
+          var per = Math.max(4, Math.floor(28 / Math.max(1, pallets.length)));
+          for (var pi = 0; pi < pallets.length; pi++) {
+            var po = pallets[pi];
+            spawnDebrisBurst(po.x, PH + 0.25, po.z, per, 1.25);
+          }
+          smashState.executed = true;
+          executeRemoveAllPallets();
+        } else {
+          spawnDebrisBurst(smashState.tx, smashState.ty, smashState.tz, 24, 1.25);
+          smashState.executed = true;
+          executeRemovePallet(smashState.palIdx);
+        }
+      }
+
+      workerBody.rotation.x = targetBend;
+      armRig.rotation.x = targetArm;
+      leftLeg.rotation.x = 0.18;
+      rightLeg.rotation.x = -0.18;
+      hammer.visible = true;
+      heldBox.visible = false;
+
+      if (sp >= 1) {
+        smashState = null;
+        hammer.visible = false;
+        leftLeg.rotation.x = 0;
+        rightLeg.rotation.x = 0;
+        workerBody.rotation.x = 0;
+        armRig.rotation.x = -0.18;
+      }
+      needsRender = true;
+      workerShadowTick++;
+      if (showShadows && workerShadowTick % 2 === 0) shadowDirty = true;
+      workerWasMoving = true;
+      return;
+    }
+
     var moveRes = followPath(worker, leftLeg, rightLeg, workerPath, dt, 2.5, 10, 0.50, 0.026, workerWalkState);
     workerWalkPhase = workerWalkState.phase;
     if (moveRes.moving) {
@@ -1073,6 +1407,7 @@ button:disabled:hover{filter:none}
       }
     }
 
+    hammer.visible = false;
     if (workerAnimTimer > 0) {
       workerAnimTimer = Math.max(0, workerAnimTimer - dt);
       var p = 1 - workerAnimTimer / WORKER_ANIM_DUR;
@@ -1080,19 +1415,25 @@ button:disabled:hover{filter:none}
       var goalArm = workerTargetY < 0.5 ? -0.92 : (workerTargetY < 1.0 ? -1.48 : -2.18);
       var weight = p < 0.45 ? (p / 0.45) : (p < 0.7 ? 1 : (1 - (p - 0.7) / 0.3));
       var smoothW = weight * weight * (3 - 2 * weight);
-      var targetBend = goalBend * smoothW;
-      var targetArm = -0.18 + (goalArm + 0.18) * smoothW;
-      workerBody.rotation.x += (targetBend - workerBody.rotation.x) * Math.min(1, dt * 11);
-      armRig.rotation.x += (targetArm - armRig.rotation.x) * Math.min(1, dt * 11);
+      var targetBend2 = goalBend * smoothW;
+      var targetArm2 = -0.18 + (goalArm + 0.18) * smoothW;
+      workerBody.rotation.x += (targetBend2 - workerBody.rotation.x) * Math.min(1, dt * 11);
+      armRig.rotation.x += (targetArm2 - armRig.rotation.x) * Math.min(1, dt * 11);
       heldBox.visible = p < 0.72;
-      if (workerAnimTimer === 0 && workerPending) {
-        var nxt = workerPending;
-        workerPending = null;
-        if (pallets.indexOf(nxt.pl) === selectedPal) {
-          workerFaceX = nxt.tx;
-          workerFaceZ = nxt.tz;
-          workerTargetY = nxt.ty;
-          workerAnimTimer = WORKER_ANIM_DUR;
+      if (workerAnimTimer === 0) {
+        if (workerPending) {
+          var nxt = workerPending;
+          workerPending = null;
+          if (pallets.indexOf(nxt.pl) === selectedPal) {
+            workerFaceX = nxt.tx;
+            workerFaceZ = nxt.tz;
+            workerTargetY = nxt.ty;
+            workerAnimTimer = WORKER_ANIM_DUR;
+          } else if (workerGoToAdminAfterAnim) {
+            moveWorkerBesideAdmin(false);
+          }
+        } else if (workerGoToAdminAfterAnim) {
+          moveWorkerBesideAdmin(false);
         }
       }
       active = true;
@@ -1269,6 +1610,21 @@ button:disabled:hover{filter:none}
         adminPath = computeAvoidPath(admin.position.x, admin.position.z, adminGoal.x, adminGoal.z);
       }
       if (takePhoto) triggerAdminPhoto();
+    }
+    if (typeof workerBesideAdmin !== 'undefined' && workerBesideAdmin && !smashState && showWorker && pallets.length) {
+      var wsp = getWorkerBesideAdminSpot();
+      if (Math.hypot(wsp.x - workerGoal.x, wsp.z - workerGoal.z) > 0.04) {
+        workerGoal = { x: wsp.x, z: wsp.z };
+        workerFaceX = wsp.lookX;
+        workerFaceZ = wsp.lookZ;
+        if (instant || reduce) {
+          worker.position.set(wsp.x, 0, wsp.z);
+          worker.rotation.y = Math.atan2(workerFaceX - worker.position.x, workerFaceZ - worker.position.z);
+          workerPath = [];
+        } else {
+          workerPath = computeAvoidPath(worker.position.x, worker.position.z, workerGoal.x, workerGoal.z);
+        }
+      }
     }
     requestRender(showShadows);
   }
@@ -1595,6 +1951,7 @@ button:disabled:hover{filter:none}
   }
 
   function addPallet(dir, modelKey) {
+    finalizePendingSmash();
     var mKey = MODELS[modelKey] ? modelKey : ($('newPalModel').value || 'p110');
     var spec = getModelSpec(mKey);
     var off = DIR_OFFSETS[dir] || DIR_OFFSETS.kanan;
@@ -1635,10 +1992,9 @@ button:disabled:hover{filter:none}
     toast('Pallet ' + newId + ' (' + spec.label + ' cm) ditambahkan di sebelah ' + DIR_LABELS[dir] + (useGap ? ' (dengan jarak)' : ' (tanpa jarak)'));
   }
 
-  function removePallet() {
-    if (!pallets.length) return;
+  function executeRemovePallet(remIdx) {
+    if (!pallets.length || remIdx < 0 || remIdx >= pallets.length) return;
     stopRun();
-    var remIdx = selectedPal;
     var remId = pallets[remIdx].id;
     var kept = [];
     history.forEach(function (b) {
@@ -1663,10 +2019,10 @@ button:disabled:hover{filter:none}
     rebuildAllBoxVisuals();
     updateEnvironment(true);
     updateStats();
-    toast('Pallet ' + remId + ' dihapus');
+    toast('Pallet ' + remId + ' dihancurkan');
   }
 
-  function removeAllPallets() {
+  function executeRemoveAllPallets() {
     if (!pallets.length && !history.length) return;
     stopRun();
     pallets = [];
@@ -1682,10 +2038,31 @@ button:disabled:hover{filter:none}
     rebuildAllBoxVisuals();
     updateEnvironment(true);
     updateStats();
-    toast('Semua pallet dihapus');
+    toast('Semua pallet dihancurkan');
+  }
+
+  function removePallet() {
+    if (!pallets.length) return;
+    stopRun();
+    if (smashState && smashState.mode === 'one' && smashState.palIdx === selectedPal) {
+      finalizePendingSmash();
+      return;
+    }
+    startSmashRemove('one', selectedPal);
+  }
+
+  function removeAllPallets() {
+    if (!pallets.length && !history.length) return;
+    stopRun();
+    if (smashState && smashState.mode === 'all') {
+      finalizePendingSmash();
+      return;
+    }
+    startSmashRemove('all', -1);
   }
 
   function addBox(targetPal) {
+    finalizePendingSmash();
     if (!pallets.length) { toast('Tambahkan pallet terlebih dahulu'); return false; }
     var p = typeof targetPal === 'number' ? targetPal : selectedPal;
     if (p < 0 || p >= pallets.length) p = 0;
@@ -1745,7 +2122,10 @@ button:disabled:hover{filter:none}
     }
 
     anims.push({ box: box, target: ty, v: 0 });
-    if (p === selectedPal) triggerWorkerPlace(pl, box.x, ty, box.z);
+    if (p === selectedPal) {
+      triggerWorkerPlace(pl, box.x, ty, box.z);
+      if (pl.n >= cap) scheduleWorkerToAdmin();
+    }
     requestRender(true);
     updateStats();
     return true;
@@ -1762,12 +2142,16 @@ button:disabled:hover{filter:none}
         runTimer = setTimeout(step, delay);
       } else {
         runTimer = null;
-        if (k > 1) updateAdminSpot(false, true);
+        if (k > 1) {
+          updateAdminSpot(false, true);
+          if (p === selectedPal) scheduleWorkerToAdmin();
+        }
       }
     })();
   }
 
   function undo() {
+    finalizePendingSmash();
     var hIdx = -1;
     for (var i = history.length - 1; i >= 0; i--) {
       if (history[i].p === selectedPal) { hIdx = i; break; }
@@ -1779,6 +2163,7 @@ button:disabled:hover{filter:none}
     var last = history.splice(hIdx, 1)[0];
     anims = anims.filter(function (a) { return a.box !== last; });
     workerPending = null;
+    workerGoToAdminAfterAnim = false;
     pallets[last.p].n--;
     updateAdminSpot(false, false);
     rebuildAllBoxVisuals();
@@ -1786,6 +2171,7 @@ button:disabled:hover{filter:none}
   }
 
   function clearPallet(idx) {
+    finalizePendingSmash();
     stopRun();
     var pl = pallets[idx];
     if (!pl || pl.n === 0) {
@@ -1802,6 +2188,7 @@ button:disabled:hover{filter:none}
     });
     history = kept;
     workerPending = null;
+    workerGoToAdminAfterAnim = false;
     pl.n = 0;
     updateAdminSpot(false, false);
     rebuildAllBoxVisuals();
@@ -1810,9 +2197,11 @@ button:disabled:hover{filter:none}
   }
 
   function clearAll() {
+    finalizePendingSmash();
     stopRun();
     history = []; anims = []; nextKoli = 1;
     workerPending = null;
+    workerGoToAdminAfterAnim = false;
     pallets.forEach(function (p) { p.n = 0; });
     updateAdminSpot(false, false);
     rebuildAllBoxVisuals();
@@ -1867,9 +2256,11 @@ button:disabled:hover{filter:none}
     showWorker = this.checked;
     worker.visible = showWorker;
     if (!showWorker) {
+      finalizePendingSmash();
       workerAnimTimer = 0;
       workerPending = null;
       heldBox.visible = false;
+      hammer.visible = false;
     } else {
       moveWorkerToPallet(selectedPal, false);
     }
@@ -1969,6 +2360,7 @@ button:disabled:hover{filter:none}
     el.style.display = t ? '' : 'none';
   }
   $('pal').onchange = function () {
+    finalizePendingSmash();
     var active = pallets[selectedPal];
     if (!active) return;
     stopRun();
@@ -1999,6 +2391,7 @@ button:disabled:hover{filter:none}
   };
   setDesc();
   $('undoL').onclick = function () {
+    finalizePendingSmash();
     stopRun();
     var pl = pallets[selectedPal];
     if (!pl || pl.n === 0) { toast('Pallet ' + (pl ? pl.id : '') + ' sudah kosong'); return; }
@@ -2078,6 +2471,7 @@ button:disabled:hover{filter:none}
       if (showShadows && (landed || shadowFrameTick % 3 === 0)) shadowDirty = true;
     }
     updateWorker(dt);
+    updateDebris(dt);
     updateAdmin(dt);
     if (camGoal) {
       if (reduce) {
