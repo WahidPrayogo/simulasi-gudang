@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Simulasi Penumpukan Box di Pallet</title>
+<meta name="description" content="Simulasi interaktif 3D penumpukan box di berbagai model dan ukuran pallet gudang.">
+<meta property="og:title" content="Simulasi Penumpukan Box di Pallet">
+<meta property="og:description" content="Simulasi interaktif 3D penumpukan box di berbagai model dan ukuran pallet gudang.">
 <style>
 :root{--bg:#e6e2d9;--panel:#fbfaf7;--ink:#2a2622;--muted:#6d675d;--line:#d6d0c4;--accent:#b8480f;--accent-ink:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -30,9 +33,19 @@ button{font:inherit;padding:8px 12px;border-radius:5px;border:1px solid var(--li
 button.main{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:700}
 button:hover{filter:brightness(1.07)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
 .stats b{display:block;font-size:20px;line-height:1.2}
 .stats span{font-size:12px;color:var(--muted)}
+.sec{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.pal-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.pal-list button{padding:6px 10px;font-size:13px;display:inline-flex;align-items:center;gap:5px}
+.pal-list button span{font-size:11px;opacity:.78}
+.pal-list button.active{border-color:var(--accent);background:var(--accent);color:var(--accent-ink);font-weight:700}
+.dir-row{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}
+.dir-row button{padding:6px 4px;font-size:13px;text-align:center}
+.dir-row button.active{border-color:var(--accent);background:var(--accent);color:var(--accent-ink);font-weight:700}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:disabled:hover{filter:none}
 .bar{height:6px;background:var(--line);border-radius:3px;margin-top:12px;overflow:hidden}
 .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
 .hint{margin-top:14px;font-size:12px;color:var(--muted)}
@@ -57,24 +70,44 @@ button:hover{filter:brightness(1.07)}
   <label for="maxl">Batas layer per pallet: <span id="maxlv">12</span> (<span id="maxcm">132</span> cm)</label>
   <input id="maxl" type="range" min="1" max="12" step="1" value="12">
 
+  <div class="sec">
+    <label style="margin-top:0">Pilih pallet aktif</label>
+    <div class="pal-list" id="palList" role="group" aria-label="Pilih pallet aktif"></div>
+    <label>Posisi tambah pallet</label>
+    <div class="dir-row" id="palDir" role="group" aria-label="Posisi tambah pallet">
+      <button type="button" data-dir="kiri">Kiri</button>
+      <button type="button" data-dir="kanan" class="active">Kanan</button>
+      <button type="button" data-dir="depan">Depan</button>
+      <button type="button" data-dir="belakang">Belakang</button>
+    </div>
+    <div class="row">
+      <button type="button" class="main" id="addPal">Tambah pallet</button>
+      <button type="button" id="remPal" disabled>Hapus Pallet 1</button>
+    </div>
+  </div>
 
-  <div class="row">
-    <button class="main" id="add1">Tambah box</button>
-    <button id="addL">Tambah 1 layer</button>
-    <button id="addP">Isi pallet penuh</button>
-    <button id="undo">Hapus terakhir</button>
-    <button id="undoL">Hapus 1 layer</button>
-    <button id="clear">Kosongkan</button>
+  <div class="sec">
+    <label id="boxTargetLbl" style="margin-top:0">Tumpukan: Pallet 1</label>
+    <div class="row" style="margin-top:6px">
+      <button class="main" id="add1">Tambah box</button>
+      <button id="addL">Tambah 1 layer</button>
+      <button id="addP">Isi pallet penuh</button>
+      <button id="undo">Hapus terakhir</button>
+      <button id="undoL">Hapus 1 layer</button>
+      <button id="clearPal">Kosongkan pallet</button>
+      <button id="clear">Kosongkan semua</button>
+    </div>
   </div>
 
   <div class="stats">
     <div><b id="sCount">0</b><span>box</span></div>
-    <div><b id="sPal">0</b><span>layer terisi</span></div>
+    <div><b id="sPalCount">1</b><span>pallet</span></div>
+    <div><b id="sPal">0 / 12</b><span>layer terisi</span></div>
     <div><b id="sHigh">0</b><span>tinggi box (cm)</span></div>
   </div>
   <div class="bar"><i id="barFill"></i></div>
   <p class="hint" id="sUtil">Kapasitas terpakai: 0%</p>
-  <p class="hint">Geser untuk memutar, cubit atau scroll untuk zoom.</p>
+  <p class="hint">Klik tombol pallet atau klik langsung pallet/box di area 3D untuk memilih. Geser untuk memutar, cubit atau scroll untuk zoom.</p>
 </aside>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -121,13 +154,13 @@ button:hover{filter:brightness(1.07)}
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   var sc = sun.shadow.camera;
-  sc.left = -3; sc.right = 3; sc.top = 3; sc.bottom = -3; sc.near = 1; sc.far = 35;
+  sc.left = -3; sc.right = 3; sc.top = 3; sc.bottom = -3; sc.near = 1; sc.far = 45;
   scene.add(sun);
+  scene.add(sun.target);
 
-  // Lantai & dinding
-  var W = 4, D = 4;
-  var floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D),
-    new THREE.MeshStandardMaterial({ color: 0x9c978d, roughness: 0.95 }));
+  // Lantai
+  var floorMat = new THREE.MeshStandardMaterial({ color: 0x9c978d, roughness: 0.95 });
+  var floor = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   scene.add(floor);
@@ -135,6 +168,20 @@ button:hover{filter:brightness(1.07)}
   // Pallet
   var woodMat = new THREE.MeshStandardMaterial({ color: 0xb08a55, roughness: 0.9 });
   var lineMat = new THREE.LineBasicMaterial({ color: 0xe0b020 });
+  var activeLineMat = new THREE.LineBasicMaterial({ color: 0xb8480f });
+  var PAL_GAP = 0.28;
+  var DIR_OFFSETS = {
+    kanan: [1, 0],
+    kiri: [-1, 0],
+    depan: [0, 1],
+    belakang: [0, -1]
+  };
+  var DIR_LABELS = {
+    kanan: 'kanan',
+    kiri: 'kiri',
+    depan: 'depan',
+    belakang: 'belakang'
+  };
 
   // Model pallet 110 x 120: 2 melintang di atas, lalu 2 baris 4 tegak (selebar 110 x 137,5 cm)
   var SLOTS_C_ODD = [
@@ -170,32 +217,191 @@ button:hover{filter:brightness(1.07)}
     p200: { width: 2.0, depth: 0.75, bw: 0.5, bd: 0.25, odd: PAT_200, even: rot180(PAT_200) }
   };
   var model = MODELS.p110;
-  var pallets = [{ x: 0, z: 0, n: 0 }];
+  var pallets = [{ id: 1, col: 0, row: 0, x: 0, z: 0, n: 0 }];
+  var nextPalId = 2;
+  var nextKoli = 1;
   var palletObjs = [];
+  var palletPickTargets = [];
+  var selectedPal = 0;
+  var selectedDir = 'kanan';
+  var camGoal = null;
+  var history = [], anims = [], runTimer = null;
 
-  function buildPallet() {
-    palletObjs.forEach(function (o) { scene.remove(o); });
-    palletObjs = [];
-    var dep = model.depth, wid = model.width || PAL;
-    var pg = new THREE.Group();
-    var deck = new THREE.Mesh(new THREE.BoxGeometry(wid, 0.022, dep), woodMat);
-    deck.position.y = PH - 0.011; deck.castShadow = true; deck.receiveShadow = true;
-    pg.add(deck);
-    var runGeo = new THREE.BoxGeometry(0.09, PH - 0.022, dep);
-    [-(wid / 2 - 0.05), 0, wid / 2 - 0.05].forEach(function (x) {
-      var run = new THREE.Mesh(runGeo, woodMat);
-      run.position.set(x, (PH - 0.022) / 2, 0); run.castShadow = true;
-      pg.add(run);
-    });
-    scene.add(pg); palletObjs.push(pg);
-    var sx = wid / 2 + 0.06, sz = dep / 2 + 0.06, y = 0.012;
-    var lp = [-sx, y, -sz, sx, y, -sz, sx, y, -sz, sx, y, sz, sx, y, sz, -sx, y, sz, -sx, y, sz, -sx, y, -sz];
-    var lg = new THREE.BufferGeometry();
-    lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
-    var ls = new THREE.LineSegments(lg, lineMat);
-    scene.add(ls); palletObjs.push(ls);
+  function palletStep() {
+    var wid = model.width || PAL, dep = model.depth;
+    return { x: wid + PAL_GAP, z: dep + PAL_GAP, wid: wid, dep: dep };
   }
-  buildPallet();
+
+  function syncPalletCoords() {
+    var st = palletStep();
+    pallets.forEach(function (pl) {
+      pl.x = pl.col * st.x;
+      pl.z = pl.row * st.z;
+    });
+  }
+
+  function getLayoutBounds() {
+    var st = palletStep();
+    var minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    pallets.forEach(function (p) {
+      minX = Math.min(minX, p.x - st.wid / 2);
+      maxX = Math.max(maxX, p.x + st.wid / 2);
+      minZ = Math.min(minZ, p.z - st.dep / 2);
+      maxZ = Math.max(maxZ, p.z + st.dep / 2);
+    });
+    return {
+      minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ,
+      cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2,
+      spanX: maxX - minX, spanZ: maxZ - minZ
+    };
+  }
+
+  function updateEnvironment(frameCamera) {
+    var b = getLayoutBounds();
+    var fw = Math.max(4, b.spanX + 2.8);
+    var fd = Math.max(4, b.spanZ + 2.8);
+    floor.geometry.dispose();
+    floor.geometry = new THREE.PlaneGeometry(fw, fd);
+    floor.position.set(b.cx, 0, b.cz);
+
+    sun.target.position.set(b.cx, 0, b.cz);
+    sun.position.set(b.cx + 6, 12, b.cz + 5);
+    var half = Math.max(3, Math.max(b.spanX, b.spanZ) * 0.72 + 1.4);
+    sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
+    sc.updateProjectionMatrix();
+
+    var maxSpan = Math.max(b.spanX, b.spanZ);
+    controls.maxDistance = Math.max(12, maxSpan * 3.5);
+
+    if (frameCamera) {
+      var f = Math.max(1, maxSpan / 1.2);
+      camGoal = {
+        target: new THREE.Vector3(b.cx, 0.65, b.cz),
+        pos: new THREE.Vector3(b.cx + 2.4 * f, 2.0 * f, b.cz + 2.8 * f)
+      };
+    }
+  }
+
+  function floorBadgeTex(text) {
+    var cv = document.createElement('canvas');
+    cv.width = 160; cv.height = 64;
+    var cx = cv.getContext('2d');
+    cx.clearRect(0, 0, cv.width, cv.height);
+    cx.font = 'bold 42px "Trebuchet MS", "Segoe UI", sans-serif';
+    cx.fillStyle = '#26231f';
+    cx.textAlign = 'center';
+    cx.textBaseline = 'middle';
+    cx.fillText(text, cv.width / 2, cv.height / 2 + 2);
+    var t = new THREE.CanvasTexture(cv);
+    t.anisotropy = 4;
+    return t;
+  }
+
+  function disposeObjTree(o) {
+    o.traverse(function (c) {
+      if (c.geometry) c.geometry.dispose();
+      if (c.material && c.material !== woodMat && c.material !== lineMat && c.material !== activeLineMat) {
+        if (c.material.map) c.material.map.dispose();
+        c.material.dispose();
+      }
+    });
+  }
+
+  function renderPalList() {
+    var list = $('palList');
+    var cap = maxLayers() * PER_LAYER;
+    if (selectedPal >= pallets.length) selectedPal = pallets.length - 1;
+    if (selectedPal < 0) selectedPal = 0;
+    var active = pallets[selectedPal];
+
+    var key = pallets.map(function (pl) { return pl.id; }).join(',');
+    if (list.getAttribute('data-keys') !== key) {
+      list.innerHTML = '';
+      pallets.forEach(function (pl, idx) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-idx', String(idx));
+        btn.innerHTML = '<b>P' + pl.id + '</b><span></span>';
+        btn.onclick = function () {
+          if (selectedPal === idx) return;
+          selectedPal = idx;
+          buildPallets();
+          renderPalList();
+          toast('Pallet ' + pl.id + ' dipilih');
+        };
+        list.appendChild(btn);
+      });
+      list.setAttribute('data-keys', key);
+    }
+
+    var btns = list.children;
+    for (var i = 0; i < pallets.length; i++) {
+      var pl = pallets[i];
+      var b = btns[i];
+      if (!b) continue;
+      b.classList.toggle('active', i === selectedPal);
+      b.setAttribute('aria-pressed', i === selectedPal ? 'true' : 'false');
+      b.querySelector('span').textContent = pl.n + '/' + cap;
+    }
+
+    var remBtn = $('remPal');
+    remBtn.textContent = 'Hapus Pallet ' + active.id;
+    remBtn.disabled = pallets.length <= 1;
+    $('boxTargetLbl').textContent = 'Tumpukan: Pallet ' + active.id + ' (' + active.n + ' / ' + cap + ' box)';
+    $('clearPal').disabled = active.n === 0;
+    $('clear').disabled = history.length === 0;
+  }
+
+  function buildPallets() {
+    palletObjs.forEach(function (o) { scene.remove(o); disposeObjTree(o); });
+    palletObjs = [];
+    palletPickTargets = [];
+    syncPalletCoords();
+    var st = palletStep(), wid = st.wid, dep = st.dep;
+    var showMulti = pallets.length > 1;
+    var deckGeo = new THREE.BoxGeometry(wid, 0.022, dep);
+    var runGeo = new THREE.BoxGeometry(0.09, PH - 0.022, dep);
+
+    pallets.forEach(function (pl, idx) {
+      var pg = new THREE.Group();
+      pg.position.set(pl.x, 0, pl.z);
+      var deck = new THREE.Mesh(deckGeo, woodMat);
+      deck.position.y = PH - 0.011; deck.castShadow = true; deck.receiveShadow = true;
+      deck.userData.palletIndex = idx;
+      pg.add(deck);
+      palletPickTargets.push(deck);
+      [-(wid / 2 - 0.05), 0, wid / 2 - 0.05].forEach(function (x) {
+        var run = new THREE.Mesh(runGeo, woodMat);
+        run.position.set(x, (PH - 0.022) / 2, 0); run.castShadow = true;
+        run.userData.palletIndex = idx;
+        pg.add(run);
+        palletPickTargets.push(run);
+      });
+      scene.add(pg); palletObjs.push(pg);
+
+      var isActive = showMulti && idx === selectedPal;
+      var sx = wid / 2 + 0.06, sz = dep / 2 + 0.06, y = isActive ? 0.015 : 0.012;
+      var lp = [-sx, y, -sz, sx, y, -sz, sx, y, -sz, sx, y, sz, sx, y, sz, -sx, y, sz, -sx, y, sz, -sx, y, -sz];
+      var lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+      var ls = new THREE.LineSegments(lg, isActive ? activeLineMat : lineMat);
+      ls.position.set(pl.x, 0, pl.z);
+      scene.add(ls); palletObjs.push(ls);
+
+      if (showMulti) {
+        var bTex = floorBadgeTex('P' + pl.id);
+        var bMat = new THREE.MeshBasicMaterial({ map: bTex, transparent: true, depthWrite: false });
+        var badge = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.13), bMat);
+        badge.rotation.x = -Math.PI / 2;
+        badge.position.set(pl.x, 0.016, pl.z + dep / 2 + 0.135);
+        scene.add(badge); palletObjs.push(badge);
+      }
+    });
+
+    renderPalList();
+    updateEnvironment(false);
+  }
+  buildPallets();
 
   // Geometri & material box (dipakai bersama)
   var geoH, geoV, edgeH, edgeV;
@@ -259,21 +465,76 @@ button:hover{filter:brightness(1.07)}
     });
   }
 
-  var history = [], anims = [];
-
   function maxLayers() { return parseInt($('maxl').value, 10); }
 
-  function addBox() {
-    var cap = maxLayers() * PER_LAYER, p = -1;
-    for (var i = 0; i < pallets.length; i++) if (pallets[i].n < cap) { p = i; break; }
-    if (p < 0) { toast('Pallet sudah penuh'); return false; }
-    var pl = pallets[p], layer = Math.floor(pl.n / PER_LAYER);
+  function stopRun() {
+    if (runTimer) { clearTimeout(runTimer); runTimer = null; }
+  }
+
+  function hasPalletAt(col, row) {
+    return pallets.some(function (pl) { return pl.col === col && pl.row === row; });
+  }
+
+  function addPallet(dir) {
+    var ref = pallets[selectedPal] || pallets[0];
+    var off = DIR_OFFSETS[dir] || DIR_OFFSETS.kanan;
+    var col = ref.col + off[0];
+    var row = ref.row + off[1];
+    while (hasPalletAt(col, row)) {
+      col += off[0];
+      row += off[1];
+    }
+    var newId = nextPalId++;
+    pallets.push({ id: newId, col: col, row: row, x: 0, z: 0, n: 0 });
+    selectedPal = pallets.length - 1;
+    buildPallets();
+    updateEnvironment(true);
+    updateStats();
+    toast('Pallet ' + newId + ' ditambahkan di sebelah ' + DIR_LABELS[dir]);
+  }
+
+  function removePallet() {
+    if (pallets.length <= 1) return;
+    stopRun();
+    var remIdx = selectedPal;
+    var remId = pallets[remIdx].id;
+    var kept = [];
+    history.forEach(function (b) {
+      if (b.p === remIdx) {
+        scene.remove(b.obj);
+        disposeBox(b.obj);
+        anims = anims.filter(function (a) { return a.obj !== b.obj; });
+      } else {
+        if (b.p > remIdx) {
+          b.p--;
+          b.obj.userData.palletIndex = b.p;
+        }
+        kept.push(b);
+      }
+    });
+    history = kept;
+    pallets.splice(remIdx, 1);
+    if (selectedPal >= pallets.length) selectedPal = pallets.length - 1;
+    buildPallets();
+    updateEnvironment(true);
+    updateStats();
+    toast('Pallet ' + remId + ' dihapus');
+  }
+
+  function addBox(targetPal) {
+    var p = typeof targetPal === 'number' ? targetPal : selectedPal;
+    if (p < 0 || p >= pallets.length) p = 0;
+    var cap = maxLayers() * PER_LAYER;
+    var pl = pallets[p];
+    if (pl.n >= cap) { toast('Pallet ' + pl.id + ' sudah penuh'); return false; }
+    var layer = Math.floor(pl.n / PER_LAYER);
     var slot = (layer % 2 === 0 ? model.odd : model.even)[pl.n % PER_LAYER];
     var x = slot[0], z = slot[1], o = slot[2];
     var mesh = new THREE.Mesh(o === 'h' ? geoH : geoV, boxMats[(layer + pl.n) % 3]);
     mesh.add(new THREE.LineSegments(o === 'h' ? edgeH : edgeV, edgeMat));
     mesh.castShadow = true; mesh.receiveShadow = true;
-    addLabels(mesh, o, history.length + 1);
+    mesh.userData.palletIndex = p;
+    addLabels(mesh, o, nextKoli++);
     var ty = PH + layer * BH + BH / 2;
     mesh.position.set(pl.x + x, ty + 3, pl.z + z);
     scene.add(mesh);
@@ -284,23 +545,59 @@ button:hover{filter:brightness(1.07)}
     return true;
   }
 
-  function runN(n, delay) {
+  function runN(n, delay, targetPal) {
+    stopRun();
+    var p = typeof targetPal === 'number' ? targetPal : selectedPal;
     var k = 0;
-    (function step() { if (k++ < n && addBox()) setTimeout(step, delay); })();
+    (function step() {
+      if (k++ < n && addBox(p)) runTimer = setTimeout(step, delay);
+      else runTimer = null;
+    })();
   }
 
   function undo() {
-    var last = history.pop();
-    if (!last) return;
+    var hIdx = -1;
+    for (var i = history.length - 1; i >= 0; i--) {
+      if (history[i].p === selectedPal) { hIdx = i; break; }
+    }
+    if (hIdx < 0) {
+      toast('Pallet ' + pallets[selectedPal].id + ' sudah kosong');
+      return;
+    }
+    var last = history.splice(hIdx, 1)[0];
     scene.remove(last.obj); disposeBox(last.obj);
     anims = anims.filter(function (a) { return a.obj !== last.obj; });
     pallets[last.p].n--;
     updateStats();
   }
 
+  function clearPallet(idx) {
+    stopRun();
+    var pl = pallets[idx];
+    if (!pl || pl.n === 0) {
+      if (pl) toast('Pallet ' + pl.id + ' sudah kosong');
+      return;
+    }
+    var kept = [];
+    history.forEach(function (b) {
+      if (b.p === idx) {
+        scene.remove(b.obj);
+        disposeBox(b.obj);
+        anims = anims.filter(function (a) { return a.obj !== b.obj; });
+      } else {
+        kept.push(b);
+      }
+    });
+    history = kept;
+    pl.n = 0;
+    updateStats();
+    toast('Pallet ' + pl.id + ' dikosongkan');
+  }
+
   function clearAll() {
+    stopRun();
     history.forEach(function (b) { scene.remove(b.obj); disposeBox(b.obj); });
-    history = []; anims = [];
+    history = []; anims = []; nextKoli = 1;
     pallets.forEach(function (p) { p.n = 0; });
     updateStats();
   }
@@ -313,23 +610,69 @@ button:hover{filter:brightness(1.07)}
   }
 
   function updateStats() {
-    var used = 0, hi = 0;
+    var hi = 0;
     pallets.forEach(function (p) {
-      if (p.n > 0) used++;
       var l = Math.ceil(p.n / PER_LAYER);
       if (l > hi) hi = l;
     });
     var util = history.length / (pallets.length * maxLayers() * PER_LAYER) * 100;
     $('sCount').textContent = history.length;
+    $('sPalCount').textContent = pallets.length;
     $('sPal').textContent = hi + ' / ' + maxLayers();
     $('sHigh').textContent = Math.round(hi * BH * 100);
     $('barFill').style.width = Math.min(util, 100) + '%';
     $('sUtil').textContent = 'Kapasitas terpakai: ' + Math.round(util) + '%';
+    renderPalList();
   }
 
-  $('add1').onclick = addBox;
-  $('addL').onclick = function () { runN(PER_LAYER, 90); };
-  $('addP').onclick = function () { runN(PER_LAYER * maxLayers() - pallets[0].n, 30); };
+  // Pilihan arah tambah pallet
+  var dirButtons = document.querySelectorAll('#palDir button');
+  dirButtons.forEach(function (btn) {
+    btn.onclick = function () {
+      selectedDir = btn.getAttribute('data-dir');
+      dirButtons.forEach(function (b) { b.classList.toggle('active', b === btn); });
+    };
+  });
+  $('addPal').onclick = function () { addPallet(selectedDir); };
+  $('remPal').onclick = removePallet;
+
+  // Klik pallet atau box di area 3D untuk memilih pallet aktif
+  var raycaster = new THREE.Raycaster();
+  var pointer = new THREE.Vector2();
+  var downPos = null;
+  renderer.domElement.addEventListener('pointerdown', function (e) {
+    downPos = { x: e.clientX, y: e.clientY };
+  });
+  renderer.domElement.addEventListener('pointerup', function (e) {
+    if (!downPos) return;
+    var dx = e.clientX - downPos.x, dy = e.clientY - downPos.y;
+    downPos = null;
+    if (dx * dx + dy * dy > 36) return;
+    var rect = renderer.domElement.getBoundingClientRect();
+    pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    var targets = palletPickTargets.concat(history.map(function (b) { return b.obj; }));
+    var hits = raycaster.intersectObjects(targets, false);
+    if (hits.length) {
+      var idx = hits[0].object.userData.palletIndex;
+      if (typeof idx === 'number' && idx !== selectedPal) {
+        selectedPal = idx;
+        buildPallets();
+        toast('Pallet ' + pallets[idx].id + ' dipilih');
+      }
+    }
+  });
+  controls.addEventListener('start', function () { camGoal = null; });
+
+  $('add1').onclick = function () { addBox(selectedPal); };
+  $('addL').onclick = function () { runN(PER_LAYER, 90, selectedPal); };
+  $('addP').onclick = function () {
+    var cap = PER_LAYER * maxLayers();
+    var target = pallets[selectedPal];
+    if (target.n >= cap) { toast('Pallet ' + target.id + ' sudah penuh'); return; }
+    runN(cap - target.n, 30, selectedPal);
+  };
   var DESC = {
     p110: 'Pallet 110 × 110 cm, 8 box per layer (55 × 27,5 × 11 cm). Layer ganjil: 2 box tegak di tiap sisi dan 4 box melintang di tengah. Layer genap: 2 box melintang di atas dan bawah, 4 box tegak di tengah.',
     p120: 'Pallet model 110 × 120, 10 box per layer (55 × 27,5 × 11 cm). Layer ganjil: 2 box melintang di atas, lalu 2 baris berisi 4 box tegak. Layer genap: pola yang sama diputar 180°. Tampilan pallet dibuat sama luas dengan susunan box (110 × 137,5 cm).',
@@ -344,21 +687,21 @@ button:hover{filter:brightness(1.07)}
     model = MODELS[this.value];
     PER_LAYER = model.odd.length;
     setBox(model.bw || 0.55, model.bd || 0.275);
-    var f = Math.max(1, Math.max(model.width || PAL, model.depth) / 1.2);
-    camera.position.set(2.4 * f, 2.0 * f, 2.8 * f);
-    buildPallet();
+    buildPallets();
+    updateEnvironment(true);
     setDesc();
     updateStats();
-    runN(PER_LAYER * 2, 60);
+    runN(PER_LAYER * 2, 60, selectedPal);
   };
   setDesc();
   $('undoL').onclick = function () {
-    if (!history.length) { toast('Belum ada box'); return; }
-    var n = pallets[history[history.length - 1].p].n;
-    var k = (n % PER_LAYER) || PER_LAYER;
+    var pl = pallets[selectedPal];
+    if (!pl || pl.n === 0) { toast('Pallet ' + (pl ? pl.id : '') + ' sudah kosong'); return; }
+    var k = (pl.n % PER_LAYER) || PER_LAYER;
     for (var i = 0; i < k; i++) undo();
   };
   $('undo').onclick = undo;
+  $('clearPal').onclick = function () { clearPallet(selectedPal); };
   $('clear').onclick = clearAll;
   $('maxl').oninput = function () {
     var n = parseInt(this.value, 10);
@@ -387,6 +730,19 @@ button:hover{filter:brightness(1.07)}
       a.v += 0.012;
       a.obj.position.y -= a.v;
       if (a.obj.position.y <= a.target) { a.obj.position.y = a.target; anims.splice(i, 1); }
+    }
+    if (camGoal) {
+      if (reduce) {
+        controls.target.copy(camGoal.target);
+        camera.position.copy(camGoal.pos);
+        camGoal = null;
+      } else {
+        controls.target.lerp(camGoal.target, 0.12);
+        camera.position.lerp(camGoal.pos, 0.12);
+        if (camera.position.distanceTo(camGoal.pos) < 0.02 && controls.target.distanceTo(camGoal.target) < 0.02) {
+          camGoal = null;
+        }
+      }
     }
     controls.update();
     renderer.render(scene, camera);
