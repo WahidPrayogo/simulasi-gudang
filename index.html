@@ -71,6 +71,8 @@ button:disabled:hover{filter:none}
   <input id="maxl" type="range" min="1" max="12" step="1" value="12">
   <label class="chk"><input type="checkbox" id="chkLabels" checked> Tampilkan label Koli</label>
   <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkShadow" checked> Tampilkan bayangan</label>
+  <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkWorker" checked> Tampilkan pekerja gudang</label>
+  <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkAdmin" checked> Tampilkan admin stok</label>
 
   <div class="sec">
     <label style="margin-top:0">Pilih pallet aktif</label>
@@ -145,9 +147,9 @@ button:disabled:hover{filter:none}
 
   var scene = new THREE.Scene();
   var camera = new THREE.PerspectiveCamera(45, 1, 0.1, 150);
-  camera.position.set(2.4, 2.0, 2.8);
+  camera.position.set(2.8, 2.35, 4.3);
   var controls = new THREE.OrbitControls(camera, renderer.domElement);
-  controls.target.set(0, 0.65, 0);
+  controls.target.set(0, 0.65, 0.25);
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.49;
   controls.minDistance = 1.2;
@@ -282,29 +284,39 @@ button:disabled:hover{filter:none}
 
   function updateEnvironment(frameCamera) {
     var b = getLayoutBounds();
-    var fw = Math.max(4, b.spanX + 2.8);
-    var fd = Math.max(4, b.spanZ + 2.8);
+    var minX = b.minX - 1.4, maxX = b.maxX + 1.4;
+    var minZ = b.minZ - 1.4, maxZ = b.maxZ + 1.4;
+    if (typeof showAdmin !== 'undefined' && showAdmin && typeof adminGoal !== 'undefined' && adminGoal) {
+      minX = Math.min(minX, adminGoal.x - 1.1);
+      maxX = Math.max(maxX, adminGoal.x + 1.1);
+      minZ = Math.min(minZ, adminGoal.z - 1.1);
+      maxZ = Math.max(maxZ, adminGoal.z + 1.1);
+    }
+    var fw = Math.max(4, maxX - minX);
+    var fd = Math.max(4, maxZ - minZ);
+    var fcx = (minX + maxX) / 2;
+    var fcz = (minZ + maxZ) / 2;
     if (Math.abs(floorW - fw) > 0.01 || Math.abs(floorD - fd) > 0.01) {
       floor.geometry.dispose();
       floor.geometry = new THREE.PlaneGeometry(fw, fd);
       floorW = fw; floorD = fd;
     }
-    floor.position.set(b.cx, 0, b.cz);
+    floor.position.set(fcx, 0, fcz);
 
-    sun.target.position.set(b.cx, 0, b.cz);
-    sun.position.set(b.cx + 6, 12, b.cz + 5);
-    var half = Math.max(3, Math.max(b.spanX, b.spanZ) * 0.72 + 1.4);
+    sun.target.position.set(fcx, 0, fcz);
+    sun.position.set(fcx + 6, 12, fcz + 5);
+    var half = Math.max(3, Math.max(fw, fd) * 0.62 + 0.8);
     sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
     sc.updateProjectionMatrix();
 
     var maxSpan = Math.max(b.spanX, b.spanZ);
-    controls.maxDistance = Math.max(12, maxSpan * 3.5);
+    controls.maxDistance = Math.max(14, Math.max(fw, fd) * 3.0);
 
     if (frameCamera) {
       var f = Math.max(1, maxSpan / 1.2);
       camGoal = {
-        target: new THREE.Vector3(b.cx, 0.65, b.cz),
-        pos: new THREE.Vector3(b.cx + 2.4 * f, 2.0 * f, b.cz + 2.8 * f)
+        target: new THREE.Vector3(b.cx, 0.65, b.cz + 0.25 * f),
+        pos: new THREE.Vector3(b.cx + 2.8 * f, 2.35 * f, b.cz + 4.3 * f)
       };
     }
     requestRender(true);
@@ -362,6 +374,7 @@ button:disabled:hover{filter:none}
     if (typeof idx !== 'number' || idx < 0 || idx >= pallets.length || idx === selectedPal) return;
     selectedPal = idx;
     updatePalletSelectionVisuals();
+    moveWorkerToPallet(selectedPal, false);
     toast('Pallet ' + pallets[idx].id + ' dipilih');
   }
 
@@ -404,6 +417,26 @@ button:disabled:hover{filter:none}
     $('clear').disabled = history.length === 0;
   }
 
+  function sideClearance(pl, idx, dir, wid, dep) {
+    var minGap = Infinity;
+    for (var i = 0; i < pallets.length; i++) {
+      if (i === idx) continue;
+      var o = pallets[i];
+      if (dir === 'l' || dir === 'r') {
+        if (Math.abs(o.z - pl.z) >= dep - 0.01) continue;
+        var dx = o.x - pl.x;
+        if (dir === 'r' && dx > 0) minGap = Math.min(minGap, dx - wid);
+        if (dir === 'l' && dx < 0) minGap = Math.min(minGap, -dx - wid);
+      } else {
+        if (Math.abs(o.x - pl.x) >= wid - 0.01) continue;
+        var dz = o.z - pl.z;
+        if (dir === 'f' && dz > 0) minGap = Math.min(minGap, dz - dep);
+        if (dir === 'b' && dz < 0) minGap = Math.min(minGap, -dz - dep);
+      }
+    }
+    return Math.max(0, minGap);
+  }
+
   function buildPallets() {
     disposePalletObjs();
     syncPalletCoords();
@@ -412,26 +445,6 @@ button:disabled:hover{filter:none}
     palletDeckGeo = new THREE.BoxGeometry(wid, 0.022, dep);
     palletRunGeo = new THREE.BoxGeometry(0.09, PH - 0.022, dep);
     var y = 0.012;
-
-    function sideClearance(pl, idx, dir) {
-      var minGap = Infinity;
-      for (var i = 0; i < pallets.length; i++) {
-        if (i === idx) continue;
-        var o = pallets[i];
-        if (dir === 'l' || dir === 'r') {
-          if (Math.abs(o.z - pl.z) >= dep - 0.01) continue;
-          var dx = o.x - pl.x;
-          if (dir === 'r' && dx > 0) minGap = Math.min(minGap, dx - wid);
-          if (dir === 'l' && dx < 0) minGap = Math.min(minGap, -dx - wid);
-        } else {
-          if (Math.abs(o.x - pl.x) >= wid - 0.01) continue;
-          var dz = o.z - pl.z;
-          if (dir === 'f' && dz > 0) minGap = Math.min(minGap, dz - dep);
-          if (dir === 'b' && dz < 0) minGap = Math.min(minGap, -dz - dep);
-        }
-      }
-      return Math.max(0, minGap);
-    }
 
     pallets.forEach(function (pl, idx) {
       var pg = new THREE.Group();
@@ -450,10 +463,10 @@ button:disabled:hover{filter:none}
       });
       scene.add(pg); palletObjs.push(pg);
 
-      var gL = sideClearance(pl, idx, 'l');
-      var gR = sideClearance(pl, idx, 'r');
-      var gB = sideClearance(pl, idx, 'b');
-      var gF = sideClearance(pl, idx, 'f');
+      var gL = sideClearance(pl, idx, 'l', wid, dep);
+      var gR = sideClearance(pl, idx, 'r', wid, dep);
+      var gB = sideClearance(pl, idx, 'b', wid, dep);
+      var gF = sideClearance(pl, idx, 'f', wid, dep);
       var x0 = -(wid / 2 + (gL < Infinity ? Math.min(0.06, Math.max(0.002, gL / 2 - 0.003)) : 0.06));
       var x1 =  (wid / 2 + (gR < Infinity ? Math.min(0.06, Math.max(0.002, gR / 2 - 0.003)) : 0.06));
       var z0 = -(dep / 2 + (gB < Infinity ? Math.min(0.06, Math.max(0.002, gB / 2 - 0.003)) : 0.06));
@@ -528,6 +541,7 @@ button:disabled:hover{filter:none}
     }
   }
 
+  var heldBox = null;
   function setBox(bw, bd) {
     BW = bw; BD = bd;
     if (geoH) geoH.dispose();
@@ -535,8 +549,708 @@ button:disabled:hover{filter:none}
     geoH = new THREE.BoxGeometry(BW - G, BH - G, BD - G);
     geoV = new THREE.BoxGeometry(BD - G, BH - G, BW - G);
     createInstancedBuckets();
+    if (heldBox) heldBox.scale.set(BW / 0.55, 1, BD / 0.275);
   }
   setBox(0.55, 0.275);
+
+  // Karakter pekerja gudang (low-poly artikulasi ~1,72 m, hemat draw call)
+  var showWorker = true;
+  var workerMats = {
+    boot: new THREE.MeshStandardMaterial({ color: 0x2d2926, roughness: 0.72 }),
+    pants: new THREE.MeshStandardMaterial({ color: 0x364559, roughness: 0.92 }),
+    shirt: new THREE.MeshStandardMaterial({ color: 0x4a7096, roughness: 0.85 }),
+    vest: new THREE.MeshStandardMaterial({ color: 0xea8b24, roughness: 0.62 }),
+    stripe: new THREE.MeshStandardMaterial({ color: 0xdfe6ee, roughness: 0.28, metalness: 0.35 }),
+    skin: new THREE.MeshStandardMaterial({ color: 0xe5b892, roughness: 0.78 }),
+    hair: new THREE.MeshStandardMaterial({ color: 0x2f251e, roughness: 0.88 }),
+    helmet: new THREE.MeshStandardMaterial({ color: 0xf0b828, roughness: 0.32, metalness: 0.1 }),
+    eye: new THREE.MeshBasicMaterial({ color: 0x1e1b18 }),
+    tape: new THREE.MeshStandardMaterial({ color: 0x9b7242, roughness: 0.75 })
+  };
+
+  function makeWorkerPart(geo, mat, x, y, z) {
+    var m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  var worker = new THREE.Group();
+  var leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.095, 0.78, 0);
+  leftLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.145, 0.68, 0.155), workerMats.pants, 0, -0.34, 0));
+  leftLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.155, 0.11, 0.24), workerMats.boot, 0, -0.725, 0.035));
+  worker.add(leftLeg);
+
+  var rightLeg = new THREE.Group();
+  rightLeg.position.set(0.095, 0.78, 0);
+  rightLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.145, 0.68, 0.155), workerMats.pants, 0, -0.34, 0));
+  rightLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.155, 0.11, 0.24), workerMats.boot, 0, -0.725, 0.035));
+  worker.add(rightLeg);
+
+  var workerBody = new THREE.Group();
+  workerBody.position.set(0, 0.78, 0);
+  workerBody.add(makeWorkerPart(new THREE.BoxGeometry(0.36, 0.09, 0.21), workerMats.boot, 0, 0.045, 0));
+  workerBody.add(makeWorkerPart(new THREE.BoxGeometry(0.35, 0.48, 0.20), workerMats.shirt, 0, 0.31, 0));
+  workerBody.add(makeWorkerPart(new THREE.BoxGeometry(0.38, 0.39, 0.22), workerMats.vest, 0, 0.295, 0));
+  // Pita reflektif rompi keselamatan
+  workerBody.add(makeWorkerPart(new THREE.BoxGeometry(0.392, 0.04, 0.232), workerMats.stripe, 0, 0.20, 0));
+  workerBody.add(makeWorkerPart(new THREE.BoxGeometry(0.392, 0.035, 0.232), workerMats.stripe, 0, 0.32, 0));
+  workerBody.add(makeWorkerPart(new THREE.BoxGeometry(0.042, 0.38, 0.234), workerMats.stripe, -0.11, 0.30, 0));
+  workerBody.add(makeWorkerPart(new THREE.BoxGeometry(0.042, 0.38, 0.234), workerMats.stripe, 0.11, 0.30, 0));
+  workerBody.add(makeWorkerPart(new THREE.CylinderGeometry(0.06, 0.065, 0.08, 10), workerMats.skin, 0, 0.58, 0));
+
+  var headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.715, 0);
+  headGroup.add(makeWorkerPart(new THREE.SphereGeometry(0.115, 12, 10), workerMats.skin, 0, 0, 0));
+  headGroup.add(makeWorkerPart(new THREE.BoxGeometry(0.21, 0.075, 0.17), workerMats.hair, 0, 0.04, -0.025));
+  var eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.018, 0.012), workerMats.eye);
+  eyeL.position.set(-0.042, 0.008, 0.112);
+  var eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.018, 0.012), workerMats.eye);
+  eyeR.position.set(0.042, 0.008, 0.112);
+  headGroup.add(eyeL, eyeR);
+  // Helm keselamatan kuning
+  headGroup.add(makeWorkerPart(new THREE.SphereGeometry(0.132, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), workerMats.helmet, 0, 0.028, 0));
+  headGroup.add(makeWorkerPart(new THREE.CylinderGeometry(0.145, 0.152, 0.018, 14), workerMats.helmet, 0, 0.04, 0.005));
+  headGroup.add(makeWorkerPart(new THREE.BoxGeometry(0.14, 0.016, 0.09), workerMats.helmet, 0, 0.036, 0.135));
+  headGroup.add(makeWorkerPart(new THREE.BoxGeometry(0.04, 0.035, 0.21), workerMats.helmet, 0, 0.142, 0));
+  workerBody.add(headGroup);
+
+  var armRig = new THREE.Group();
+  armRig.position.set(0, 0.505, 0);
+  var armUpperGeo = new THREE.BoxGeometry(0.105, 0.28, 0.105);
+  var armForeGeo = new THREE.BoxGeometry(0.09, 0.22, 0.09);
+  var handGeo = new THREE.BoxGeometry(0.085, 0.08, 0.095);
+  [-0.24, 0.24].forEach(function (ax) {
+    armRig.add(makeWorkerPart(armUpperGeo, workerMats.shirt, ax, -0.14, 0));
+    armRig.add(makeWorkerPart(armForeGeo, workerMats.skin, ax, -0.36, 0.012));
+    armRig.add(makeWorkerPart(handGeo, workerMats.skin, ax, -0.49, 0.028));
+  });
+  heldBox = new THREE.Group();
+  heldBox.position.set(0, -0.49, 0.145);
+  heldBox.add(makeWorkerPart(new THREE.BoxGeometry(0.55 - G, BH - G, 0.275 - G), shadeMats[0], 0, 0, 0));
+  heldBox.add(makeWorkerPart(new THREE.BoxGeometry(0.55 - G + 0.002, 0.012, 0.045), workerMats.tape, 0, (BH - G) / 2 - 0.001, 0));
+  heldBox.scale.set(BW / 0.55, 1, BD / 0.275);
+  heldBox.visible = false;
+  armRig.add(heldBox);
+  workerBody.add(armRig);
+  worker.add(workerBody);
+  scene.add(worker);
+
+  var WORKER_ANIM_DUR = 0.50;
+  var CHAR_PAD = 0.34;
+  var workerGoal = { x: -1.03, z: 0 };
+  var workerPath = [];
+  var workerFaceX = 0, workerFaceZ = 0;
+  var workerTargetY = PH + BH / 2;
+  var workerAnimTimer = 0;
+  var workerPending = null;
+  var workerWalkPhase = 0;
+  var workerWasMoving = false;
+  var workerShadowTick = 0;
+
+  function shortestAngleDiff(from, to) {
+    var d = (to - from + Math.PI) % (Math.PI * 2);
+    if (d < 0) d += Math.PI * 2;
+    return d - Math.PI;
+  }
+
+  // Sistem jalur memutar (visibility graph + A*) agar karakter tidak pernah menabrak pallet
+  function getPalletRects(pad) {
+    var st = palletStep();
+    var hw = st.wid / 2 + pad;
+    var hd = st.dep / 2 + pad;
+    var rects = [];
+    for (var i = 0; i < pallets.length; i++) {
+      var p = pallets[i];
+      rects.push({ x0: p.x - hw, x1: p.x + hw, z0: p.z - hd, z1: p.z + hd });
+    }
+    return rects;
+  }
+
+  function isPointInRect(x, z, r, margin) {
+    var m = margin || 0;
+    return x > r.x0 + m && x < r.x1 - m && z > r.z0 + m && z < r.z1 - m;
+  }
+
+  function isPointBlocked(x, z, rects, margin) {
+    for (var i = 0; i < rects.length; i++) {
+      if (isPointInRect(x, z, rects[i], margin)) return true;
+    }
+    return false;
+  }
+
+  function segHitsRect(x1, z1, x2, z2, r) {
+    var eps = 1e-4;
+    var rx0 = r.x0 + eps, rx1 = r.x1 - eps, rz0 = r.z0 + eps, rz1 = r.z1 - eps;
+    var dx = x2 - x1, dz = z2 - z1;
+    var t0 = 0, t1 = 1;
+    var ps = [-dx, dx, -dz, dz];
+    var qs = [x1 - rx0, rx1 - x1, z1 - rz0, rz1 - z1];
+    for (var i = 0; i < 4; i++) {
+      if (Math.abs(ps[i]) < 1e-9) {
+        if (qs[i] <= 0) return false;
+      } else {
+        var t = qs[i] / ps[i];
+        if (ps[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+        else { if (t < t0) return false; if (t < t1) t1 = t; }
+      }
+    }
+    return t0 < t1;
+  }
+
+  function segBlocked(x1, z1, x2, z2, rects) {
+    for (var i = 0; i < rects.length; i++) {
+      if (segHitsRect(x1, z1, x2, z2, rects[i])) return true;
+    }
+    return false;
+  }
+
+  function escapeBlockedPoint(x, z, rects) {
+    if (!isPointBlocked(x, z, rects, 0.002)) return { x: x, z: z, escaped: false };
+    var minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    var cands = [];
+    var off = 0.04;
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      if (r.x0 < minX) minX = r.x0;
+      if (r.x1 > maxX) maxX = r.x1;
+      if (r.z0 < minZ) minZ = r.z0;
+      if (r.z1 > maxZ) maxZ = r.z1;
+      if (isPointInRect(x, z, r, 0.002)) {
+        cands.push({ x: r.x0 - off, z: z });
+        cands.push({ x: r.x1 + off, z: z });
+        cands.push({ x: x, z: r.z0 - off });
+        cands.push({ x: x, z: r.z1 + off });
+      }
+    }
+    cands.push({ x: minX - off, z: z });
+    cands.push({ x: maxX + off, z: z });
+    cands.push({ x: x, z: minZ - off });
+    cands.push({ x: x, z: maxZ + off });
+    var best = null, bestD = Infinity;
+    for (var j = 0; j < cands.length; j++) {
+      var c = cands[j];
+      if (!isPointBlocked(c.x, c.z, rects, 0.002)) {
+        var d = Math.hypot(c.x - x, c.z - z);
+        if (d < bestD) { bestD = d; best = c; }
+      }
+    }
+    return best ? { x: best.x, z: best.z, escaped: true } : { x: x, z: z, escaped: false };
+  }
+
+  function computeAvoidPath(sx, sz, gx, gz) {
+    if (Math.hypot(gx - sx, gz - sz) < 0.025) return [];
+    var rects = getPalletRects(CHAR_PAD);
+    if (!rects.length) return [{ x: gx, z: gz }];
+
+    var escStart = escapeBlockedPoint(sx, sz, rects);
+    var escGoal = escapeBlockedPoint(gx, gz, rects);
+    var ax = escStart.x, az = escStart.z;
+    var bx = escGoal.x, bz = escGoal.z;
+
+    if (!segBlocked(ax, az, bx, bz, rects)) {
+      var direct = [];
+      if (escStart.escaped && Math.hypot(ax - sx, az - sz) > 0.03) direct.push({ x: ax, z: az });
+      direct.push({ x: gx, z: gz });
+      return direct;
+    }
+
+    var nodes = [{ x: ax, z: az }, { x: bx, z: bz }];
+    var eps = 0.025;
+    var minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      if (r.x0 < minX) minX = r.x0;
+      if (r.x1 > maxX) maxX = r.x1;
+      if (r.z0 < minZ) minZ = r.z0;
+      if (r.z1 > maxZ) maxZ = r.z1;
+      var corners = [
+        [r.x0 - eps, r.z0 - eps],
+        [r.x1 + eps, r.z0 - eps],
+        [r.x1 + eps, r.z1 + eps],
+        [r.x0 - eps, r.z1 + eps]
+      ];
+      for (var c = 0; c < 4; c++) {
+        var cx = corners[c][0], cz = corners[c][1];
+        if (!isPointBlocked(cx, cz, rects, 0.002)) nodes.push({ x: cx, z: cz });
+      }
+    }
+    // Tambahkan sudut terluar bounding-box agar selalu ada jalur memutar penuh
+    nodes.push(
+      { x: minX - eps, z: minZ - eps },
+      { x: maxX + eps, z: minZ - eps },
+      { x: maxX + eps, z: maxZ + eps },
+      { x: minX - eps, z: maxZ + eps }
+    );
+
+    var n = nodes.length;
+    var gScore = new Array(n);
+    var fScore = new Array(n);
+    var came = new Array(n);
+    var closed = new Array(n);
+    var open = [0];
+    for (var k = 0; k < n; k++) { gScore[k] = Infinity; fScore[k] = Infinity; came[k] = -1; closed[k] = false; }
+    gScore[0] = 0;
+    fScore[0] = Math.hypot(bx - ax, bz - az);
+
+    var found = false;
+    while (open.length) {
+      var bi = 0;
+      for (var oi = 1; oi < open.length; oi++) {
+        if (fScore[open[oi]] < fScore[open[bi]]) bi = oi;
+      }
+      var cur = open.splice(bi, 1)[0];
+      if (cur === 1) { found = true; break; }
+      if (closed[cur]) continue;
+      closed[cur] = true;
+      var u = nodes[cur];
+      for (var v = 0; v < n; v++) {
+        if (closed[v] || v === cur) continue;
+        var vn = nodes[v];
+        if (segBlocked(u.x, u.z, vn.x, vn.z, rects)) continue;
+        var tentative = gScore[cur] + Math.hypot(vn.x - u.x, vn.z - u.z);
+        if (tentative < gScore[v]) {
+          came[v] = cur;
+          gScore[v] = tentative;
+          fScore[v] = tentative + Math.hypot(bx - vn.x, bz - vn.z);
+          if (open.indexOf(v) < 0) open.push(v);
+        }
+      }
+    }
+
+    var result = [];
+    if (found) {
+      var idx = 1;
+      while (idx > 0) {
+        result.unshift({ x: nodes[idx].x, z: nodes[idx].z });
+        idx = came[idx];
+      }
+      if (escStart.escaped && Math.hypot(ax - sx, az - sz) > 0.03) {
+        result.unshift({ x: ax, z: az });
+      }
+      if (escGoal.escaped && Math.hypot(gx - bx, gz - bz) > 0.03) {
+        result.push({ x: gx, z: gz });
+      }
+      return result;
+    }
+    return [{ x: gx, z: gz }];
+  }
+
+  function followPath(obj, legL, legR, path, dt, maxSpeed, walkFreq, legSwing, bobAmp, state) {
+    if (!path.length) return { moving: false, distFinal: 0 };
+    var wp = path[0];
+    var dx = wp.x - obj.position.x;
+    var dz = wp.z - obj.position.z;
+    var dist = Math.sqrt(dx * dx + dz * dz);
+    var isFinal = path.length === 1;
+    var snapDist = isFinal ? 0.025 : 0.07;
+
+    if (dist <= snapDist) {
+      if (isFinal && dist > 0.0005) {
+        obj.position.x = wp.x;
+        obj.position.z = wp.z;
+      }
+      path.shift();
+      if (!path.length) return { moving: false, distFinal: 0 };
+      wp = path[0];
+      dx = wp.x - obj.position.x;
+      dz = wp.z - obj.position.z;
+      dist = Math.sqrt(dx * dx + dz * dz);
+      isFinal = path.length === 1;
+    }
+
+    var stepSpeed = isFinal ? Math.max(dt * maxSpeed * 0.6, dist * Math.min(1, dt * 5)) : dt * maxSpeed;
+    var step = Math.min(dist, Math.max(dt * maxSpeed * 0.55, Math.min(dt * maxSpeed, stepSpeed)));
+    if (dist > 1e-4) {
+      obj.position.x += (dx / dist) * step;
+      obj.position.z += (dz / dist) * step;
+      var moveYaw = Math.atan2(dx, dz);
+      obj.rotation.y += shortestAngleDiff(obj.rotation.y, moveYaw) * Math.min(1, dt * 8.5);
+    }
+    state.phase += dt * walkFreq;
+    var sw = Math.sin(state.phase) * legSwing;
+    legL.rotation.x = sw;
+    legR.rotation.x = -sw;
+    obj.position.y = Math.abs(Math.sin(state.phase)) * bobAmp;
+    return { moving: true, distFinal: dist };
+  }
+
+  function getWorkerSpot(palIdx) {
+    var pl = pallets[palIdx] || pallets[0];
+    if (!pl) return { x: -1.03, z: 0 };
+    var st = palletStep(), wid = st.wid, dep = st.dep;
+    var offX = wid / 2 + 0.48;
+    var offZ = dep / 2 + 0.48;
+    var rects = getPalletRects(CHAR_PAD);
+    var opts = [
+      { x: pl.x - offX, z: pl.z, gap: sideClearance(pl, palIdx, 'l', wid, dep) },
+      { x: pl.x, z: pl.z + offZ, gap: sideClearance(pl, palIdx, 'f', wid, dep) },
+      { x: pl.x + offX, z: pl.z, gap: sideClearance(pl, palIdx, 'r', wid, dep) },
+      { x: pl.x, z: pl.z - offZ, gap: sideClearance(pl, palIdx, 'b', wid, dep) }
+    ];
+    for (var i = 0; i < opts.length; i++) {
+      if (opts[i].gap >= 0.65 && !isPointBlocked(opts[i].x, opts[i].z, rects, 0.002)) {
+        return { x: opts[i].x, z: opts[i].z };
+      }
+    }
+    // Pilih sisi paling lega yang bebas tabrakan
+    var best = null;
+    for (var j = 0; j < opts.length; j++) {
+      if (!isPointBlocked(opts[j].x, opts[j].z, rects, 0.002)) {
+        if (!best || opts[j].gap > best.gap) best = opts[j];
+      }
+    }
+    if (best) return { x: best.x, z: best.z };
+    // Jika semua sisi dekat terhalang, cari titik aman terdekat di luar cluster pallet
+    var esc = escapeBlockedPoint(pl.x - offX, pl.z, rects);
+    return { x: esc.x, z: esc.z };
+  }
+
+  function moveWorkerToPallet(palIdx, instant) {
+    var pl = pallets[palIdx] || pallets[0];
+    if (!pl) return;
+    workerGoal = getWorkerSpot(palIdx);
+    workerFaceX = pl.x;
+    workerFaceZ = pl.z;
+    workerPending = null;
+    if (instant || reduce) {
+      worker.position.set(workerGoal.x, 0, workerGoal.z);
+      worker.rotation.y = Math.atan2(workerFaceX - worker.position.x, workerFaceZ - worker.position.z);
+      workerPath = [];
+      leftLeg.rotation.x = 0;
+      rightLeg.rotation.x = 0;
+      workerBody.rotation.x = 0;
+      armRig.rotation.x = -0.18;
+      heldBox.visible = false;
+      workerAnimTimer = 0;
+    } else {
+      workerPath = computeAvoidPath(worker.position.x, worker.position.z, workerGoal.x, workerGoal.z);
+    }
+    requestRender(showShadows);
+  }
+
+  function triggerWorkerPlace(pl, tx, ty, tz) {
+    if (!showWorker || reduce) return;
+    // Biarkan siklus animasi yang sedang berjalan selesai tenang (tidak gedek-gedek saat tambah banyak box)
+    if (workerAnimTimer > 0) {
+      workerPending = { pl: pl, tx: tx, ty: ty, tz: tz };
+      return;
+    }
+    workerFaceX = tx;
+    workerFaceZ = tz;
+    workerTargetY = ty;
+    workerAnimTimer = WORKER_ANIM_DUR;
+    workerPending = null;
+    var nextGoal = getWorkerSpot(pallets.indexOf(pl));
+    if (Math.hypot(nextGoal.x - workerGoal.x, nextGoal.z - workerGoal.z) > 0.04) {
+      workerGoal = nextGoal;
+      workerPath = computeAvoidPath(worker.position.x, worker.position.z, workerGoal.x, workerGoal.z);
+    }
+    needsRender = true;
+  }
+
+  var workerWalkState = { phase: 0 };
+  function updateWorker(dt) {
+    if (!showWorker) {
+      if (workerWasMoving) { workerWasMoving = false; }
+      return;
+    }
+    var active = false;
+    var moveRes = followPath(worker, leftLeg, rightLeg, workerPath, dt, 2.5, 10, 0.50, 0.026, workerWalkState);
+    workerWalkPhase = workerWalkState.phase;
+    if (moveRes.moving) {
+      active = true;
+    } else {
+      var targetYaw = Math.atan2(workerFaceX - worker.position.x, workerFaceZ - worker.position.z);
+      var yawDiff = shortestAngleDiff(worker.rotation.y, targetYaw);
+      if (Math.abs(yawDiff) > 0.01) {
+        worker.rotation.y += yawDiff * Math.min(1, dt * 7);
+        active = true;
+      } else {
+        worker.rotation.y = targetYaw;
+      }
+      if (Math.abs(leftLeg.rotation.x) > 0.008 || Math.abs(rightLeg.rotation.x) > 0.008 || Math.abs(worker.position.y) > 0.002) {
+        var relax = Math.min(1, dt * 10);
+        leftLeg.rotation.x += (0 - leftLeg.rotation.x) * relax;
+        rightLeg.rotation.x += (0 - rightLeg.rotation.x) * relax;
+        worker.position.y += (0 - worker.position.y) * relax;
+        active = true;
+      } else {
+        leftLeg.rotation.x = 0;
+        rightLeg.rotation.x = 0;
+        worker.position.y = 0;
+      }
+    }
+
+    if (workerAnimTimer > 0) {
+      workerAnimTimer = Math.max(0, workerAnimTimer - dt);
+      var p = 1 - workerAnimTimer / WORKER_ANIM_DUR;
+      var goalBend = workerTargetY < 0.5 ? 0.36 : (workerTargetY < 1.0 ? 0.14 : -0.04);
+      var goalArm = workerTargetY < 0.5 ? -0.92 : (workerTargetY < 1.0 ? -1.48 : -2.18);
+      var weight = p < 0.45 ? (p / 0.45) : (p < 0.7 ? 1 : (1 - (p - 0.7) / 0.3));
+      var smoothW = weight * weight * (3 - 2 * weight);
+      var targetBend = goalBend * smoothW;
+      var targetArm = -0.18 + (goalArm + 0.18) * smoothW;
+      workerBody.rotation.x += (targetBend - workerBody.rotation.x) * Math.min(1, dt * 11);
+      armRig.rotation.x += (targetArm - armRig.rotation.x) * Math.min(1, dt * 11);
+      heldBox.visible = p < 0.72;
+      if (workerAnimTimer === 0 && workerPending) {
+        var nxt = workerPending;
+        workerPending = null;
+        if (pallets.indexOf(nxt.pl) === selectedPal) {
+          workerFaceX = nxt.tx;
+          workerFaceZ = nxt.tz;
+          workerTargetY = nxt.ty;
+          workerAnimTimer = WORKER_ANIM_DUR;
+        }
+      }
+      active = true;
+    } else {
+      heldBox.visible = false;
+      var armRest = moveRes.moving ? (-0.28 + Math.sin(workerWalkPhase) * 0.16) : -0.18;
+      var bendRest = moveRes.moving ? 0.06 : 0;
+      if (Math.abs(armRig.rotation.x - armRest) > 0.008 || Math.abs(workerBody.rotation.x - bendRest) > 0.008) {
+        var r2 = Math.min(1, dt * 10);
+        armRig.rotation.x += (armRest - armRig.rotation.x) * r2;
+        workerBody.rotation.x += (bendRest - workerBody.rotation.x) * r2;
+        active = true;
+      } else {
+        armRig.rotation.x = armRest;
+        workerBody.rotation.x = bendRest;
+      }
+    }
+
+    if (active) {
+      needsRender = true;
+      workerShadowTick++;
+      if (showShadows && workerShadowTick % 3 === 0) shadowDirty = true;
+      workerWasMoving = true;
+    } else if (workerWasMoving) {
+      workerWasMoving = false;
+      needsRender = true;
+      if (showShadows) shadowDirty = true;
+    }
+  }
+  moveWorkerToPallet(selectedPal, true);
+
+  // Karakter admin stok: berdiri cukup jauh agar seluruh stok tertangkap kamera tablet/HP
+  var showAdmin = true;
+  var adminMats = {
+    shoe: new THREE.MeshStandardMaterial({ color: 0x262220, roughness: 0.62 }),
+    pants: new THREE.MeshStandardMaterial({ color: 0x39404b, roughness: 0.90 }),
+    shirt: new THREE.MeshStandardMaterial({ color: 0xe3eaf1, roughness: 0.80 }),
+    vest: new THREE.MeshStandardMaterial({ color: 0x2c3f59, roughness: 0.82 }),
+    lanyard: new THREE.MeshStandardMaterial({ color: 0xb8480f, roughness: 0.6 }),
+    badge: new THREE.MeshStandardMaterial({ color: 0xf7f5f0, roughness: 0.5 }),
+    skin: new THREE.MeshStandardMaterial({ color: 0xe8bfa0, roughness: 0.76 }),
+    hair: new THREE.MeshStandardMaterial({ color: 0x2b231d, roughness: 0.86 }),
+    glasses: new THREE.MeshStandardMaterial({ color: 0x201d1a, roughness: 0.35, metalness: 0.3 }),
+    phone: new THREE.MeshStandardMaterial({ color: 0x24282e, roughness: 0.32, metalness: 0.45 }),
+    screen: new THREE.MeshBasicMaterial({ color: 0x8cc2f0 }),
+    lens: new THREE.MeshBasicMaterial({ color: 0x111316 })
+  };
+
+  var admin = new THREE.Group();
+  var adminLeftLeg = new THREE.Group();
+  adminLeftLeg.position.set(-0.088, 0.75, 0);
+  adminLeftLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.132, 0.66, 0.145), adminMats.pants, 0, -0.33, 0));
+  adminLeftLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.142, 0.095, 0.225), adminMats.shoe, 0, -0.702, 0.032));
+  admin.add(adminLeftLeg);
+
+  var adminRightLeg = new THREE.Group();
+  adminRightLeg.position.set(0.088, 0.75, 0);
+  adminRightLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.132, 0.66, 0.145), adminMats.pants, 0, -0.33, 0));
+  adminRightLeg.add(makeWorkerPart(new THREE.BoxGeometry(0.142, 0.095, 0.225), adminMats.shoe, 0, -0.702, 0.032));
+  admin.add(adminRightLeg);
+
+  var adminBody = new THREE.Group();
+  adminBody.position.set(0, 0.75, 0);
+  adminBody.add(makeWorkerPart(new THREE.BoxGeometry(0.32, 0.08, 0.19), adminMats.shoe, 0, 0.04, 0));
+  adminBody.add(makeWorkerPart(new THREE.BoxGeometry(0.315, 0.46, 0.185), adminMats.shirt, 0, 0.295, 0));
+  // Rompi kerja biru dongker & ID card
+  adminBody.add(makeWorkerPart(new THREE.BoxGeometry(0.335, 0.38, 0.198), adminMats.vest, 0, 0.285, 0));
+  adminBody.add(makeWorkerPart(new THREE.BoxGeometry(0.08, 0.30, 0.205), adminMats.shirt, 0, 0.34, 0.004));
+  adminBody.add(makeWorkerPart(new THREE.BoxGeometry(0.02, 0.24, 0.21), adminMats.lanyard, -0.035, 0.35, 0.006));
+  adminBody.add(makeWorkerPart(new THREE.BoxGeometry(0.02, 0.24, 0.21), adminMats.lanyard, 0.035, 0.35, 0.006));
+  adminBody.add(makeWorkerPart(new THREE.BoxGeometry(0.075, 0.095, 0.015), adminMats.badge, 0, 0.20, 0.11));
+  adminBody.add(makeWorkerPart(new THREE.CylinderGeometry(0.056, 0.06, 0.075, 10), adminMats.skin, 0, 0.56, 0));
+
+  var adminHead = new THREE.Group();
+  adminHead.position.set(0, 0.69, 0);
+  adminHead.add(makeWorkerPart(new THREE.SphereGeometry(0.11, 12, 10), adminMats.skin, 0, 0, 0));
+  // Rambut rapi + sanggul kecil
+  adminHead.add(makeWorkerPart(new THREE.SphereGeometry(0.118, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56), adminMats.hair, 0, 0.016, -0.012));
+  adminHead.add(makeWorkerPart(new THREE.SphereGeometry(0.058, 10, 8), adminMats.hair, 0, 0.01, -0.125));
+  // Kacamata & mata
+  adminHead.add(makeWorkerPart(new THREE.BoxGeometry(0.064, 0.044, 0.018), adminMats.glasses, -0.042, 0.012, 0.105));
+  adminHead.add(makeWorkerPart(new THREE.BoxGeometry(0.064, 0.044, 0.018), adminMats.glasses, 0.042, 0.012, 0.105));
+  adminHead.add(makeWorkerPart(new THREE.BoxGeometry(0.025, 0.012, 0.016), adminMats.glasses, 0, 0.016, 0.108));
+  adminBody.add(adminHead);
+
+  // Kedua tangan mengangkat kamera tablet/HP untuk memotret seluruh stok
+  var adminArmRig = new THREE.Group();
+  adminArmRig.position.set(0, 0.48, 0);
+  var aUpperGeo = new THREE.BoxGeometry(0.092, 0.25, 0.092);
+  var aForeGeo = new THREE.BoxGeometry(0.08, 0.21, 0.08);
+  var aHandGeo = new THREE.BoxGeometry(0.075, 0.072, 0.082);
+  [-0.21, 0.21].forEach(function (ax) {
+    adminArmRig.add(makeWorkerPart(aUpperGeo, adminMats.shirt, ax, -0.125, 0));
+    adminArmRig.add(makeWorkerPart(aForeGeo, adminMats.skin, ax, -0.33, 0.012));
+    adminArmRig.add(makeWorkerPart(aHandGeo, adminMats.skin, ax * 0.85, -0.45, 0.024));
+  });
+  var cameraDevice = new THREE.Group();
+  cameraDevice.position.set(0, -0.455, 0.065);
+  cameraDevice.add(makeWorkerPart(new THREE.BoxGeometry(0.28, 0.022, 0.19), adminMats.phone, 0, 0, 0));
+  var screenMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.155), adminMats.screen);
+  screenMesh.rotation.x = -Math.PI / 2;
+  screenMesh.position.set(0, 0.012, 0);
+  cameraDevice.add(screenMesh);
+  var lensMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.012, 10), adminMats.lens);
+  lensMesh.position.set(0, -0.014, 0.055);
+  cameraDevice.add(lensMesh);
+  var flashMat = new THREE.MeshBasicMaterial({ color: 0xfffce6, transparent: true, opacity: 0, depthWrite: false });
+  var flashMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.26), flashMat);
+  flashMesh.rotation.x = Math.PI / 2;
+  flashMesh.position.set(0, -0.032, 0.055);
+  flashMesh.visible = false;
+  cameraDevice.add(flashMesh);
+  adminArmRig.add(cameraDevice);
+  adminArmRig.rotation.x = -1.48;
+  adminBody.add(adminArmRig);
+  admin.add(adminBody);
+  scene.add(admin);
+
+  var ADMIN_DIR_X = 0.0, ADMIN_DIR_Z = 1.0;
+  var ADMIN_FLASH_DUR = 0.34;
+  var adminGoal = { x: 0, z: 2.55 };
+  var adminPath = [];
+  var adminLook = { x: 0, y: 0.65, z: 0 };
+  var adminWalkState = { phase: 0 };
+  var adminFlashTimer = 0;
+  var adminWasMoving = false;
+  var adminShadowTick = 0;
+
+  function getAdminSpot() {
+    var b = getLayoutBounds();
+    var hi = 0;
+    pallets.forEach(function (p) {
+      var l = Math.ceil(p.n / PER_LAYER);
+      if (l > hi) hi = l;
+    });
+    var maxH = PH + Math.max(3, hi) * BH;
+    var projW = Math.abs(ADMIN_DIR_Z) * b.spanX + Math.abs(ADMIN_DIR_X) * b.spanZ;
+    var projD = Math.abs(ADMIN_DIR_X) * b.spanX + Math.abs(ADMIN_DIR_Z) * b.spanZ;
+    // Jarak agar seluruh lebar & tinggi stok tertangkap FOV kamera smartphone/tablet (60° x 45°) dengan margin
+    var dW = (projW * 0.5 * 1.18) / Math.tan(Math.PI / 6);
+    var dH = (Math.max(maxH, 1.35) * 0.55 * 1.18) / Math.tan(Math.PI / 8);
+    var dist = Math.max(2.55, projD * 0.5 + Math.max(dW, dH));
+    return {
+      x: b.cx + ADMIN_DIR_X * dist,
+      z: b.cz + ADMIN_DIR_Z * dist,
+      lookX: b.cx,
+      lookY: Math.max(0.55, maxH * 0.48),
+      lookZ: b.cz
+    };
+  }
+
+  function triggerAdminPhoto() {
+    if (!showAdmin || reduce) return;
+    adminFlashTimer = ADMIN_FLASH_DUR;
+    needsRender = true;
+  }
+
+  function updateAdminSpot(instant, takePhoto) {
+    var sp = getAdminSpot();
+    var goalChanged = Math.hypot(sp.x - adminGoal.x, sp.z - adminGoal.z) > 0.04;
+    adminGoal = { x: sp.x, z: sp.z };
+    adminLook = { x: sp.lookX, y: sp.lookY, z: sp.lookZ };
+    if (instant || reduce) {
+      admin.position.set(sp.x, 0, sp.z);
+      admin.rotation.y = Math.atan2(adminLook.x - admin.position.x, adminLook.z - admin.position.z);
+      adminPath = [];
+      adminLeftLeg.rotation.x = 0;
+      adminRightLeg.rotation.x = 0;
+      adminArmRig.rotation.x = -1.48;
+      flashMesh.visible = false;
+      adminFlashTimer = 0;
+    } else {
+      if (goalChanged || adminPath.length > 0) {
+        adminPath = computeAvoidPath(admin.position.x, admin.position.z, adminGoal.x, adminGoal.z);
+      }
+      if (takePhoto) triggerAdminPhoto();
+    }
+    requestRender(showShadows);
+  }
+
+  function updateAdmin(dt) {
+    if (!showAdmin) {
+      if (adminWasMoving) adminWasMoving = false;
+      return;
+    }
+    var active = false;
+    var aMove = followPath(admin, adminLeftLeg, adminRightLeg, adminPath, dt, 2.2, 9.5, 0.42, 0.022, adminWalkState);
+    if (aMove.moving) {
+      adminArmRig.rotation.x += (-1.22 - adminArmRig.rotation.x) * Math.min(1, dt * 8);
+      active = true;
+    } else {
+      var targetYaw = Math.atan2(adminLook.x - admin.position.x, adminLook.z - admin.position.z);
+      var yd = shortestAngleDiff(admin.rotation.y, targetYaw);
+      if (Math.abs(yd) > 0.01) {
+        admin.rotation.y += yd * Math.min(1, dt * 7);
+        active = true;
+      } else {
+        admin.rotation.y = targetYaw;
+      }
+      if (Math.abs(adminLeftLeg.rotation.x) > 0.008 || Math.abs(adminRightLeg.rotation.x) > 0.008 || Math.abs(admin.position.y) > 0.002) {
+        var rx = Math.min(1, dt * 10);
+        adminLeftLeg.rotation.x += (0 - adminLeftLeg.rotation.x) * rx;
+        adminRightLeg.rotation.x += (0 - adminRightLeg.rotation.x) * rx;
+        admin.position.y += (0 - admin.position.y) * rx;
+        active = true;
+      } else {
+        adminLeftLeg.rotation.x = 0;
+        adminRightLeg.rotation.x = 0;
+        admin.position.y = 0;
+      }
+      var camDist = Math.hypot(adminLook.x - admin.position.x, adminLook.z - admin.position.z);
+      var aimPitch = -Math.PI / 2 - Math.atan2(adminLook.y - 1.24, Math.max(0.5, camDist)) * 0.8;
+      if (Math.abs(adminArmRig.rotation.x - aimPitch) > 0.008) {
+        adminArmRig.rotation.x += (aimPitch - adminArmRig.rotation.x) * Math.min(1, dt * 8);
+        active = true;
+      } else {
+        adminArmRig.rotation.x = aimPitch;
+      }
+    }
+
+    if (adminFlashTimer > 0) {
+      adminFlashTimer = Math.max(0, adminFlashTimer - dt);
+      var fp = 1 - adminFlashTimer / ADMIN_FLASH_DUR;
+      var pulse = Math.sin(fp * Math.PI);
+      flashMesh.visible = true;
+      flashMat.opacity = pulse * 0.92;
+      var scF = 0.7 + fp * 1.4;
+      flashMesh.scale.set(scF, scF, 1);
+      active = true;
+    } else if (flashMesh.visible) {
+      flashMesh.visible = false;
+      flashMat.opacity = 0;
+    }
+
+    if (active) {
+      needsRender = true;
+      adminShadowTick++;
+      if (showShadows && adminShadowTick % 3 === 0) shadowDirty = true;
+      adminWasMoving = true;
+    } else if (adminWasMoving) {
+      adminWasMoving = false;
+      needsRender = true;
+      if (showShadows) shadowDirty = true;
+    }
+  }
+  updateAdminSpot(true, false);
+  updateEnvironment(false);
 
   function ensureEdgeCap(count) {
     if (count <= edgeCap) return;
@@ -825,6 +1539,8 @@ button:disabled:hover{filter:none}
     pallets.push({ id: newId, col: col, row: row, gx: gx, gz: gz, x: 0, z: 0, n: 0 });
     selectedPal = pallets.length - 1;
     buildPallets();
+    moveWorkerToPallet(selectedPal, false);
+    updateAdminSpot(false, true);
     updateEnvironment(true);
     updateStats();
     toast('Pallet ' + newId + ' ditambahkan di sebelah ' + DIR_LABELS[dir] + (useGap ? ' (dengan jarak)' : ' (tanpa jarak)'));
@@ -848,6 +1564,8 @@ button:disabled:hover{filter:none}
     pallets.splice(remIdx, 1);
     if (selectedPal >= pallets.length) selectedPal = pallets.length - 1;
     buildPallets();
+    moveWorkerToPallet(selectedPal, false);
+    updateAdminSpot(false, true);
     rebuildAllBoxVisuals();
     updateEnvironment(true);
     updateStats();
@@ -908,6 +1626,7 @@ button:disabled:hover{filter:none}
     }
 
     anims.push({ box: box, target: ty, v: 0 });
+    if (p === selectedPal) triggerWorkerPlace(pl, box.x, ty, box.z);
     requestRender(true);
     updateStats();
     return true;
@@ -918,8 +1637,13 @@ button:disabled:hover{filter:none}
     var p = typeof targetPal === 'number' ? targetPal : selectedPal;
     var k = 0;
     (function step() {
-      if (k++ < n && addBox(p)) runTimer = setTimeout(step, delay);
-      else runTimer = null;
+      if (k++ < n && addBox(p)) {
+        updateAdminSpot(false, false);
+        runTimer = setTimeout(step, delay);
+      } else {
+        runTimer = null;
+        if (k > 1) updateAdminSpot(false, true);
+      }
     })();
   }
 
@@ -934,7 +1658,9 @@ button:disabled:hover{filter:none}
     }
     var last = history.splice(hIdx, 1)[0];
     anims = anims.filter(function (a) { return a.box !== last; });
+    workerPending = null;
     pallets[last.p].n--;
+    updateAdminSpot(false, false);
     rebuildAllBoxVisuals();
     updateStats();
   }
@@ -955,7 +1681,9 @@ button:disabled:hover{filter:none}
       }
     });
     history = kept;
+    workerPending = null;
     pl.n = 0;
+    updateAdminSpot(false, false);
     rebuildAllBoxVisuals();
     updateStats();
     toast('Pallet ' + pl.id + ' dikosongkan');
@@ -964,7 +1692,9 @@ button:disabled:hover{filter:none}
   function clearAll() {
     stopRun();
     history = []; anims = []; nextKoli = 1;
+    workerPending = null;
     pallets.forEach(function (p) { p.n = 0; });
+    updateAdminSpot(false, false);
     rebuildAllBoxVisuals();
     updateStats();
   }
@@ -1008,6 +1738,30 @@ button:disabled:hover{filter:none}
     floorMat.needsUpdate = true;
     shadeMats.forEach(function (m) { m.needsUpdate = true; });
     woodMat.needsUpdate = true;
+    requestRender(showShadows);
+  };
+  $('chkWorker').onchange = function () {
+    showWorker = this.checked;
+    worker.visible = showWorker;
+    if (!showWorker) {
+      workerAnimTimer = 0;
+      workerPending = null;
+      heldBox.visible = false;
+    } else {
+      moveWorkerToPallet(selectedPal, false);
+    }
+    requestRender(showShadows);
+  };
+  $('chkAdmin').onchange = function () {
+    showAdmin = this.checked;
+    admin.visible = showAdmin;
+    if (!showAdmin) {
+      adminFlashTimer = 0;
+      flashMesh.visible = false;
+    } else {
+      updateAdminSpot(false, true);
+    }
+    updateEnvironment(false);
     requestRender(showShadows);
   };
 
@@ -1087,6 +1841,8 @@ button:disabled:hover{filter:none}
     PER_LAYER = model.odd.length;
     setBox(model.bw || 0.55, model.bd || 0.275);
     buildPallets();
+    moveWorkerToPallet(selectedPal, false);
+    updateAdminSpot(false, true);
     updateEnvironment(true);
     setDesc();
     updateStats();
@@ -1141,8 +1897,12 @@ button:disabled:hover{filter:none}
     }
   }
 
+  var lastLoopTime = (window.performance && performance.now) ? performance.now() : Date.now();
   function loop() {
     requestAnimationFrame(loop);
+    var now = (window.performance && performance.now) ? performance.now() : Date.now();
+    var dt = Math.min(0.05, Math.max(0.001, (now - lastLoopTime) / 1000));
+    lastLoopTime = now;
     var animActive = false;
     var landed = false;
     for (var i = anims.length - 1; i >= 0; i--) {
@@ -1165,6 +1925,8 @@ button:disabled:hover{filter:none}
       shadowFrameTick++;
       if (showShadows && (landed || shadowFrameTick % 3 === 0)) shadowDirty = true;
     }
+    updateWorker(dt);
+    updateAdmin(dt);
     if (camGoal) {
       if (reduce) {
         controls.target.copy(camGoal.target);
