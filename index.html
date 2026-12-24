@@ -69,6 +69,8 @@ button:disabled:hover{filter:none}
 
   <label for="maxl">Batas layer per pallet: <span id="maxlv">12</span> (<span id="maxcm">132</span> cm)</label>
   <input id="maxl" type="range" min="1" max="12" step="1" value="12">
+  <label class="chk"><input type="checkbox" id="chkLabels" checked> Tampilkan label Koli</label>
+  <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkShadow" checked> Tampilkan bayangan</label>
 
   <div class="sec">
     <label style="margin-top:0">Pilih pallet aktif</label>
@@ -133,13 +135,15 @@ button:disabled:hover{filter:none}
   ];
 
   var stage = $('stage');
-  var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   stage.appendChild(renderer.domElement);
 
   var scene = new THREE.Scene();
-  var camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  var camera = new THREE.PerspectiveCamera(45, 1, 0.1, 150);
   camera.position.set(2.4, 2.0, 2.8);
   var controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 0.65, 0);
@@ -148,11 +152,23 @@ button:disabled:hover{filter:none}
   controls.minDistance = 1.2;
   controls.maxDistance = 12;
 
+  var needsRender = true;
+  var shadowDirty = true;
+  var showLabels = true;
+  var showShadows = true;
+  var shadowFrameTick = 0;
+
+  function requestRender(updateShadow) {
+    needsRender = true;
+    if (updateShadow && showShadows) shadowDirty = true;
+  }
+  controls.addEventListener('change', function () { needsRender = true; });
+
   scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8478, 0.75));
   var sun = new THREE.DirectionalLight(0xffffff, 0.85);
   sun.position.set(6, 12, 5);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(1024, 1024);
   var sc = sun.shadow.camera;
   sc.left = -3; sc.right = 3; sc.top = 3; sc.bottom = -3; sc.near = 1; sc.far = 45;
   scene.add(sun);
@@ -160,7 +176,8 @@ button:disabled:hover{filter:none}
 
   // Lantai
   var floorMat = new THREE.MeshStandardMaterial({ color: 0x9c978d, roughness: 0.95 });
-  var floor = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), floorMat);
+  var floorW = 4, floorD = 4;
+  var floor = new THREE.Mesh(new THREE.PlaneGeometry(floorW, floorD), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   scene.add(floor);
@@ -169,6 +186,8 @@ button:disabled:hover{filter:none}
   var woodMat = new THREE.MeshStandardMaterial({ color: 0xb08a55, roughness: 0.9 });
   var lineMat = new THREE.LineBasicMaterial({ color: 0xe0b020 });
   var activeLineMat = new THREE.LineBasicMaterial({ color: 0xb8480f });
+  var badgeGeo = new THREE.PlaneGeometry(0.32, 0.13);
+  var badgeTexCache = {};
   var PAL_GAP = 0.28;
   var DIR_OFFSETS = {
     kanan: [1, 0],
@@ -221,7 +240,9 @@ button:disabled:hover{filter:none}
   var nextPalId = 2;
   var nextKoli = 1;
   var palletObjs = [];
+  var palletBorderLines = [];
   var palletPickTargets = [];
+  var palletDeckGeo = null, palletRunGeo = null;
   var selectedPal = 0;
   var selectedDir = 'kanan';
   var camGoal = null;
@@ -260,8 +281,11 @@ button:disabled:hover{filter:none}
     var b = getLayoutBounds();
     var fw = Math.max(4, b.spanX + 2.8);
     var fd = Math.max(4, b.spanZ + 2.8);
-    floor.geometry.dispose();
-    floor.geometry = new THREE.PlaneGeometry(fw, fd);
+    if (Math.abs(floorW - fw) > 0.01 || Math.abs(floorD - fd) > 0.01) {
+      floor.geometry.dispose();
+      floor.geometry = new THREE.PlaneGeometry(fw, fd);
+      floorW = fw; floorD = fd;
+    }
     floor.position.set(b.cx, 0, b.cz);
 
     sun.target.position.set(b.cx, 0, b.cz);
@@ -280,9 +304,11 @@ button:disabled:hover{filter:none}
         pos: new THREE.Vector3(b.cx + 2.4 * f, 2.0 * f, b.cz + 2.8 * f)
       };
     }
+    requestRender(true);
   }
 
-  function floorBadgeTex(text) {
+  function getBadgeTex(text) {
+    if (badgeTexCache[text]) return badgeTexCache[text];
     var cv = document.createElement('canvas');
     cv.width = 160; cv.height = 64;
     var cx = cv.getContext('2d');
@@ -293,18 +319,47 @@ button:disabled:hover{filter:none}
     cx.textBaseline = 'middle';
     cx.fillText(text, cv.width / 2, cv.height / 2 + 2);
     var t = new THREE.CanvasTexture(cv);
-    t.anisotropy = 4;
+    t.anisotropy = 2;
+    badgeTexCache[text] = t;
     return t;
   }
 
-  function disposeObjTree(o) {
-    o.traverse(function (c) {
-      if (c.geometry) c.geometry.dispose();
-      if (c.material && c.material !== woodMat && c.material !== lineMat && c.material !== activeLineMat) {
-        if (c.material.map) c.material.map.dispose();
-        c.material.dispose();
-      }
+  function disposePalletObjs() {
+    palletObjs.forEach(function (o) {
+      scene.remove(o);
+      o.traverse(function (c) {
+        if (c.geometry && c.geometry !== palletDeckGeo && c.geometry !== palletRunGeo && c.geometry !== badgeGeo) {
+          c.geometry.dispose();
+        }
+        if (c.material && c.material !== woodMat && c.material !== lineMat && c.material !== activeLineMat) {
+          c.material.dispose();
+        }
+      });
     });
+    if (palletDeckGeo) { palletDeckGeo.dispose(); palletDeckGeo = null; }
+    if (palletRunGeo) { palletRunGeo.dispose(); palletRunGeo = null; }
+    palletObjs = [];
+    palletBorderLines = [];
+    palletPickTargets = [];
+  }
+
+  function updatePalletSelectionVisuals() {
+    var showMulti = pallets.length > 1;
+    for (var i = 0; i < palletBorderLines.length; i++) {
+      var ls = palletBorderLines[i];
+      var isActive = showMulti && i === selectedPal;
+      ls.material = isActive ? activeLineMat : lineMat;
+      ls.position.y = isActive ? 0.003 : 0;
+    }
+    renderPalList();
+    requestRender(false);
+  }
+
+  function selectPallet(idx) {
+    if (typeof idx !== 'number' || idx < 0 || idx >= pallets.length || idx === selectedPal) return;
+    selectedPal = idx;
+    updatePalletSelectionVisuals();
+    toast('Pallet ' + pallets[idx].id + ' dipilih');
   }
 
   function renderPalList() {
@@ -322,13 +377,7 @@ button:disabled:hover{filter:none}
         btn.type = 'button';
         btn.setAttribute('data-idx', String(idx));
         btn.innerHTML = '<b>P' + pl.id + '</b><span></span>';
-        btn.onclick = function () {
-          if (selectedPal === idx) return;
-          selectedPal = idx;
-          buildPallets();
-          renderPalList();
-          toast('Pallet ' + pl.id + ' dipilih');
-        };
+        btn.onclick = function () { selectPallet(idx); };
         list.appendChild(btn);
       });
       list.setAttribute('data-keys', key);
@@ -353,25 +402,27 @@ button:disabled:hover{filter:none}
   }
 
   function buildPallets() {
-    palletObjs.forEach(function (o) { scene.remove(o); disposeObjTree(o); });
-    palletObjs = [];
-    palletPickTargets = [];
+    disposePalletObjs();
     syncPalletCoords();
     var st = palletStep(), wid = st.wid, dep = st.dep;
     var showMulti = pallets.length > 1;
-    var deckGeo = new THREE.BoxGeometry(wid, 0.022, dep);
-    var runGeo = new THREE.BoxGeometry(0.09, PH - 0.022, dep);
+    palletDeckGeo = new THREE.BoxGeometry(wid, 0.022, dep);
+    palletRunGeo = new THREE.BoxGeometry(0.09, PH - 0.022, dep);
+    var sx = wid / 2 + 0.06, sz = dep / 2 + 0.06, y = 0.012;
+    var lp = [-sx, y, -sz, sx, y, -sz, sx, y, -sz, sx, y, sz, sx, y, sz, -sx, y, sz, -sx, y, sz, -sx, y, -sz];
+    var borderGeo = new THREE.BufferGeometry();
+    borderGeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
 
     pallets.forEach(function (pl, idx) {
       var pg = new THREE.Group();
       pg.position.set(pl.x, 0, pl.z);
-      var deck = new THREE.Mesh(deckGeo, woodMat);
+      var deck = new THREE.Mesh(palletDeckGeo, woodMat);
       deck.position.y = PH - 0.011; deck.castShadow = true; deck.receiveShadow = true;
       deck.userData.palletIndex = idx;
       pg.add(deck);
       palletPickTargets.push(deck);
       [-(wid / 2 - 0.05), 0, wid / 2 - 0.05].forEach(function (x) {
-        var run = new THREE.Mesh(runGeo, woodMat);
+        var run = new THREE.Mesh(palletRunGeo, woodMat);
         run.position.set(x, (PH - 0.022) / 2, 0); run.castShadow = true;
         run.userData.palletIndex = idx;
         pg.add(run);
@@ -380,18 +431,13 @@ button:disabled:hover{filter:none}
       scene.add(pg); palletObjs.push(pg);
 
       var isActive = showMulti && idx === selectedPal;
-      var sx = wid / 2 + 0.06, sz = dep / 2 + 0.06, y = isActive ? 0.015 : 0.012;
-      var lp = [-sx, y, -sz, sx, y, -sz, sx, y, -sz, sx, y, sz, sx, y, sz, -sx, y, sz, -sx, y, sz, -sx, y, -sz];
-      var lg = new THREE.BufferGeometry();
-      lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
-      var ls = new THREE.LineSegments(lg, isActive ? activeLineMat : lineMat);
-      ls.position.set(pl.x, 0, pl.z);
-      scene.add(ls); palletObjs.push(ls);
+      var ls = new THREE.LineSegments(borderGeo, isActive ? activeLineMat : lineMat);
+      ls.position.set(pl.x, isActive ? 0.003 : 0, pl.z);
+      scene.add(ls); palletObjs.push(ls); palletBorderLines.push(ls);
 
       if (showMulti) {
-        var bTex = floorBadgeTex('P' + pl.id);
-        var bMat = new THREE.MeshBasicMaterial({ map: bTex, transparent: true, depthWrite: false });
-        var badge = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.13), bMat);
+        var bMat = new THREE.MeshBasicMaterial({ map: getBadgeTex('P' + pl.id), transparent: true, depthWrite: false });
+        var badge = new THREE.Mesh(badgeGeo, bMat);
         badge.rotation.x = -Math.PI / 2;
         badge.position.set(pl.x, 0.016, pl.z + dep / 2 + 0.135);
         scene.add(badge); palletObjs.push(badge);
@@ -403,66 +449,284 @@ button:disabled:hover{filter:none}
   }
   buildPallets();
 
-  // Geometri & material box (dipakai bersama)
-  var geoH, geoV, edgeH, edgeV;
+  // InstancedMesh box & gabungan garis tepi (jauh lebih ringan untuk banyak pallet)
+  var geoH = null, geoV = null;
+  var boxInstMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+  var shadeColors = [0xd0a874, 0xc79d66, 0xbf935c].map(function (c) { return new THREE.Color(c); });
+  var edgeMat = new THREE.LineBasicMaterial({ color: 0x4a3720, transparent: true, opacity: 0.5 });
+
+  var instCap = 512;
+  var instH = null, instV = null;
+  var boxesH = [], boxesV = [];
+  var _mat4 = new THREE.Matrix4();
+
+  var edgeCap = 512;
+  var edgeArr = new Float32Array(edgeCap * 72);
+  var edgeGeo = new THREE.BufferGeometry();
+  var edgeAttr = new THREE.BufferAttribute(edgeArr, 3);
+  edgeGeo.setAttribute('position', edgeAttr);
+  edgeGeo.setDrawRange(0, 0);
+  var edgeLines = new THREE.LineSegments(edgeGeo, edgeMat);
+  edgeLines.frustumCulled = false;
+  scene.add(edgeLines);
+
+  function createInstancedPair() {
+    if (instH) { scene.remove(instH); if (instH.dispose) instH.dispose(); }
+    if (instV) { scene.remove(instV); if (instV.dispose) instV.dispose(); }
+    instH = new THREE.InstancedMesh(geoH, boxInstMat, instCap);
+    instV = new THREE.InstancedMesh(geoV, boxInstMat, instCap);
+    instH.count = 0; instV.count = 0;
+    instH.castShadow = true; instH.receiveShadow = true; instH.frustumCulled = false;
+    instV.castShadow = true; instV.receiveShadow = true; instV.frustumCulled = false;
+    instH.setColorAt(0, shadeColors[0]);
+    instV.setColorAt(0, shadeColors[0]);
+    scene.add(instH); scene.add(instV);
+  }
+
   function setBox(bw, bd) {
     BW = bw; BD = bd;
-    [geoH, geoV, edgeH, edgeV].forEach(function (g) { if (g) g.dispose(); });
+    if (geoH) geoH.dispose();
+    if (geoV) geoV.dispose();
     geoH = new THREE.BoxGeometry(BW - G, BH - G, BD - G);
     geoV = new THREE.BoxGeometry(BD - G, BH - G, BW - G);
-    edgeH = new THREE.EdgesGeometry(geoH); edgeV = new THREE.EdgesGeometry(geoV);
+    createInstancedPair();
   }
   setBox(0.55, 0.275);
-  var edgeMat = new THREE.LineBasicMaterial({ color: 0x4a3720, transparent: true, opacity: 0.5 });
-  var boxMats = [0xd0a874, 0xc79d66, 0xbf935c].map(function (c) {
-    return new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 });
-  });
 
-  // Label "Koli N" di sisi atas dan keempat sisi samping box
+  function ensureEdgeCap(count) {
+    if (count <= edgeCap) return;
+    while (edgeCap < count) edgeCap *= 2;
+    var next = new Float32Array(edgeCap * 72);
+    next.set(edgeArr);
+    edgeArr = next;
+    edgeAttr = new THREE.BufferAttribute(edgeArr, 3);
+    edgeGeo.setAttribute('position', edgeAttr);
+  }
+
+  function writeBoxEdges(offset, cx, cy, cz, hx, hy, hz) {
+    var x0 = cx - hx, x1 = cx + hx, y0 = cy - hy, y1 = cy + hy, z0 = cz - hz, z1 = cz + hz;
+    var i = offset * 72, a = edgeArr;
+    // Bawah
+    a[i++]=x0;a[i++]=y0;a[i++]=z0; a[i++]=x1;a[i++]=y0;a[i++]=z0;
+    a[i++]=x1;a[i++]=y0;a[i++]=z0; a[i++]=x1;a[i++]=y0;a[i++]=z1;
+    a[i++]=x1;a[i++]=y0;a[i++]=z1; a[i++]=x0;a[i++]=y0;a[i++]=z1;
+    a[i++]=x0;a[i++]=y0;a[i++]=z1; a[i++]=x0;a[i++]=y0;a[i++]=z0;
+    // Atas
+    a[i++]=x0;a[i++]=y1;a[i++]=z0; a[i++]=x1;a[i++]=y1;a[i++]=z0;
+    a[i++]=x1;a[i++]=y1;a[i++]=z0; a[i++]=x1;a[i++]=y1;a[i++]=z1;
+    a[i++]=x1;a[i++]=y1;a[i++]=z1; a[i++]=x0;a[i++]=y1;a[i++]=z1;
+    a[i++]=x0;a[i++]=y1;a[i++]=z1; a[i++]=x0;a[i++]=y1;a[i++]=z0;
+    // Tiang
+    a[i++]=x0;a[i++]=y0;a[i++]=z0; a[i++]=x0;a[i++]=y1;a[i++]=z0;
+    a[i++]=x1;a[i++]=y0;a[i++]=z0; a[i++]=x1;a[i++]=y1;a[i++]=z0;
+    a[i++]=x1;a[i++]=y0;a[i++]=z1; a[i++]=x1;a[i++]=y1;a[i++]=z1;
+    a[i++]=x0;a[i++]=y0;a[i++]=z1; a[i++]=x0;a[i++]=y1;a[i++]=z1;
+  }
+
+  // Atlas label "Koli N" (1 texture 1024x1024 untuk 256 box = jauh lebih hemat memori & draw call)
   var LBL = 0.0008;
-  var gTop = new THREE.PlaneGeometry(0.46, 0.23);
-  var gLong = new THREE.PlaneGeometry(0.46, 0.072);
-  var gShort = new THREE.PlaneGeometry(0.23, 0.072);
   var FONT = '"Trebuchet MS", "Segoe UI", sans-serif';
+  var ATLAS_COLS = 8, ATLAS_ROWS = 32;
+  var SLOTS_PER_PAGE = ATLAS_COLS * ATLAS_ROWS;
+  var CELL_W = 128, CELL_H = 32;
+  var VERTS_PER_BOX = 20, IDXS_PER_BOX = 30;
+  var labelGroup = new THREE.Group();
+  scene.add(labelGroup);
+  var labelPages = [];
 
-  function labelTex(text, w, h) {
+  function createLabelPage() {
     var cv = document.createElement('canvas');
-    cv.width = w; cv.height = h;
-    var cx = cv.getContext('2d');
-    var lw = Math.max(2, h * 0.04);
-    cx.clearRect(0, 0, w, h);
-    cx.font = 'bold 100px ' + FONT;
-    var k = Math.min(w * 0.86 / cx.measureText(text).width, h * 0.62 / 100);
-    cx.font = 'bold ' + Math.round(100 * k) + 'px ' + FONT;
-    cx.fillStyle = '#26231f'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
-    cx.fillText(text, w / 2, h / 2 + h * 0.03);
-    var t = new THREE.CanvasTexture(cv);
-    t.anisotropy = 4;
-    return t;
-  }
-
-  function addLabels(mesh, o, n) {
-    var text = 'Koli ' + n, k = BW / 0.55;
-    var hx = (o === 'h' ? BW : BD) / 2 - G / 2, hz = (o === 'h' ? BD : BW) / 2 - G / 2, hy = (BH - G) / 2;
-    var tTop = labelTex(text, 256, 128), tLong = labelTex(text, 512, 80), tShort = labelTex(text, 256, 80);
-    function plane(geo, tex, px, py, pz, rx, ry, rz) {
-      var m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
-      m.position.set(px, py, pz); m.rotation.set(rx, ry, rz); m.scale.set(k, k, 1);
-      mesh.add(m);
-    }
-    plane(gTop, tTop, 0, hy + LBL, 0, -Math.PI / 2, 0, o === 'h' ? 0 : -Math.PI / 2);
-    var zg = o === 'h' ? gLong : gShort, zt = o === 'h' ? tLong : tShort;
-    var xg = o === 'h' ? gShort : gLong, xt = o === 'h' ? tShort : tLong;
-    plane(zg, zt, 0, 0, hz + LBL, 0, 0, 0);
-    plane(zg, zt, 0, 0, -hz - LBL, 0, Math.PI, 0);
-    plane(xg, xt, hx + LBL, 0, 0, 0, Math.PI / 2, 0);
-    plane(xg, xt, -hx - LBL, 0, 0, 0, -Math.PI / 2, 0);
-  }
-
-  function disposeBox(obj) {
-    obj.children.forEach(function (c) {
-      if (c.material && c.material.map) { c.material.map.dispose(); c.material.dispose(); }
+    cv.width = ATLAS_COLS * CELL_W;
+    cv.height = ATLAS_ROWS * CELL_H;
+    var ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    var tex = new THREE.CanvasTexture(cv);
+    tex.anisotropy = 2;
+    var mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
     });
+    var posArr = new Float32Array(SLOTS_PER_PAGE * VERTS_PER_BOX * 3);
+    var uvArr = new Float32Array(SLOTS_PER_PAGE * VERTS_PER_BOX * 2);
+    var idxArr = new Uint16Array(SLOTS_PER_PAGE * IDXS_PER_BOX);
+    for (var s = 0; s < SLOTS_PER_PAGE; s++) {
+      for (var q = 0; q < 5; q++) {
+        var vb = s * VERTS_PER_BOX + q * 4;
+        var ib = s * IDXS_PER_BOX + q * 6;
+        idxArr[ib] = vb; idxArr[ib + 1] = vb + 1; idxArr[ib + 2] = vb + 2;
+        idxArr[ib + 3] = vb; idxArr[ib + 4] = vb + 2; idxArr[ib + 5] = vb + 3;
+      }
+    }
+    var geo = new THREE.BufferGeometry();
+    var posAttr = new THREE.BufferAttribute(posArr, 3);
+    var uvAttr = new THREE.BufferAttribute(uvArr, 2);
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('uv', uvAttr);
+    geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
+    geo.setDrawRange(0, 0);
+    var mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    labelGroup.add(mesh);
+    var page = {
+      cv: cv, ctx: ctx, tex: tex, mat: mat, geo: geo, mesh: mesh,
+      posArr: posArr, uvArr: uvArr, posAttr: posAttr, uvAttr: uvAttr,
+      count: 0, texDirty: false, geoDirty: false, boxes: []
+    };
+    labelPages.push(page);
+    return page;
+  }
+
+  function clearLabelPages() {
+    labelPages.forEach(function (pg) {
+      labelGroup.remove(pg.mesh);
+      pg.geo.dispose();
+      pg.tex.dispose();
+      pg.mat.dispose();
+    });
+    labelPages = [];
+  }
+
+  function drawAtlasCell(page, slot, text) {
+    var col = slot % ATLAS_COLS;
+    var row = Math.floor(slot / ATLAS_COLS);
+    var ox = col * CELL_W, oy = row * CELL_H;
+    var cx = page.ctx;
+    cx.clearRect(ox, oy, CELL_W, CELL_H);
+    cx.font = 'bold 26px ' + FONT;
+    var tw = cx.measureText(text).width;
+    var k = Math.min((CELL_W * 0.88) / Math.max(tw, 1), (CELL_H * 0.72) / 26);
+    cx.font = 'bold ' + Math.max(8, Math.round(26 * k)) + 'px ' + FONT;
+    cx.fillStyle = '#26231f';
+    cx.textAlign = 'center';
+    cx.textBaseline = 'middle';
+    cx.fillText(text, ox + CELL_W / 2, oy + CELL_H / 2 + 1);
+    page.texDirty = true;
+  }
+
+  function writeBoxLabelQuads(page, slot, box) {
+    var p = page.posArr, uv = page.uvArr;
+    var pi = slot * VERTS_PER_BOX * 3;
+    var ui = slot * VERTS_PER_BOX * 2;
+    var col = slot % ATLAS_COLS;
+    var row = Math.floor(slot / ATLAS_COLS);
+    var u0 = col / ATLAS_COLS, u1 = (col + 1) / ATLAS_COLS;
+    var v1 = 1 - row / ATLAS_ROWS, v0 = 1 - (row + 1) / ATLAS_ROWS;
+
+    var o = box.o, cx = box.x, cy = box.y, cz = box.z;
+    var hx = (o === 'h' ? BW : BD) / 2 - G / 2;
+    var hz = (o === 'h' ? BD : BW) / 2 - G / 2;
+    var hy = (BH - G) / 2;
+    var k = BW / 0.55;
+    // Rasio 4:1 agar cocok dengan sel atlas 128x32 tanpa distorsi
+    var topW = 0.42 * k, topH = 0.105 * k;
+    var longW = 0.28 * k, longH = 0.07 * k;
+    var shortW = 0.21 * k, shortH = 0.0525 * k;
+    var zw = o === 'h' ? longW : shortW, zh = o === 'h' ? longH : shortH;
+    var xw = o === 'h' ? shortW : longW, xh = o === 'h' ? shortH : longH;
+
+    function quad(x0,y0,z0, x1,y1,z1, x2,y2,z2, x3,y3,z3) {
+      p[pi++]=x0;p[pi++]=y0;p[pi++]=z0;
+      p[pi++]=x1;p[pi++]=y1;p[pi++]=z1;
+      p[pi++]=x2;p[pi++]=y2;p[pi++]=z2;
+      p[pi++]=x3;p[pi++]=y3;p[pi++]=z3;
+      uv[ui++]=u0;uv[ui++]=v0;
+      uv[ui++]=u1;uv[ui++]=v0;
+      uv[ui++]=u1;uv[ui++]=v1;
+      uv[ui++]=u0;uv[ui++]=v1;
+    }
+
+    var ty = cy + hy + LBL;
+    if (o === 'h') {
+      quad(cx - topW/2, ty, cz + topH/2, cx + topW/2, ty, cz + topH/2, cx + topW/2, ty, cz - topH/2, cx - topW/2, ty, cz - topH/2);
+    } else {
+      quad(cx - topH/2, ty, cz - topW/2, cx - topH/2, ty, cz + topW/2, cx + topH/2, ty, cz + topW/2, cx + topH/2, ty, cz - topW/2);
+    }
+    var fz = cz + hz + LBL, bz = cz - hz - LBL;
+    var rx = cx + hx + LBL, lx = cx - hx - LBL;
+    quad(cx - zw/2, cy - zh/2, fz, cx + zw/2, cy - zh/2, fz, cx + zw/2, cy + zh/2, fz, cx - zw/2, cy + zh/2, fz);
+    quad(cx + zw/2, cy - zh/2, bz, cx - zw/2, cy - zh/2, bz, cx - zw/2, cy + zh/2, bz, cx + zw/2, cy + zh/2, bz);
+    quad(rx, cy - xh/2, cz + xw/2, rx, cy - xh/2, cz - xw/2, rx, cy + xh/2, cz - xw/2, rx, cy + xh/2, cz + xw/2);
+    quad(lx, cy - xh/2, cz - xw/2, lx, cy - xh/2, cz + xw/2, lx, cy + xh/2, cz + xw/2, lx, cy + xh/2, cz - xw/2);
+
+    page.geoDirty = true;
+  }
+
+  function updateBoxVisual(box) {
+    var inst = box.o === 'h' ? instH : instV;
+    _mat4.makeTranslation(box.x, box.y, box.z);
+    inst.setMatrixAt(box.instIdx, _mat4);
+    inst.instanceMatrix.needsUpdate = true;
+
+    var hx = (box.o === 'h' ? BW : BD) / 2 - G / 2;
+    var hz = (box.o === 'h' ? BD : BW) / 2 - G / 2;
+    var hy = (BH - G) / 2;
+    writeBoxEdges(box.edgeIdx, box.x, box.y, box.z, hx, hy, hz);
+    edgeAttr.needsUpdate = true;
+
+    if (box.pageIdx >= 0 && labelPages[box.pageIdx]) {
+      writeBoxLabelQuads(labelPages[box.pageIdx], box.pageSlot, box);
+    }
+  }
+
+  function appendBoxLabel(box) {
+    if (!showLabels) { box.pageIdx = -1; box.pageSlot = -1; return; }
+    var page = labelPages.length ? labelPages[labelPages.length - 1] : null;
+    if (!page || page.count >= SLOTS_PER_PAGE) page = createLabelPage();
+    var slot = page.count++;
+    box.pageIdx = labelPages.indexOf(page);
+    box.pageSlot = slot;
+    page.boxes.push(box);
+    drawAtlasCell(page, slot, 'Koli ' + box.koli);
+    writeBoxLabelQuads(page, slot, box);
+    page.geo.setDrawRange(0, page.count * IDXS_PER_BOX);
+  }
+
+  function rebuildAllBoxVisuals() {
+    var total = history.length;
+    if (total > instCap) {
+      while (instCap < total) instCap *= 2;
+      createInstancedPair();
+    }
+    ensureEdgeCap(Math.max(1, total));
+    boxesH = [];
+    boxesV = [];
+    clearLabelPages();
+
+    for (var i = 0; i < total; i++) {
+      var box = history[i];
+      if (box.o === 'h') {
+        box.instIdx = boxesH.length;
+        boxesH.push(box);
+        _mat4.makeTranslation(box.x, box.y, box.z);
+        instH.setMatrixAt(box.instIdx, _mat4);
+        instH.setColorAt(box.instIdx, shadeColors[box.shade]);
+      } else {
+        box.instIdx = boxesV.length;
+        boxesV.push(box);
+        _mat4.makeTranslation(box.x, box.y, box.z);
+        instV.setMatrixAt(box.instIdx, _mat4);
+        instV.setColorAt(box.instIdx, shadeColors[box.shade]);
+      }
+      box.edgeIdx = i;
+      var hx = (box.o === 'h' ? BW : BD) / 2 - G / 2;
+      var hz = (box.o === 'h' ? BD : BW) / 2 - G / 2;
+      writeBoxEdges(i, box.x, box.y, box.z, hx, (BH - G) / 2, hz);
+      appendBoxLabel(box);
+    }
+
+    instH.count = boxesH.length;
+    instV.count = boxesV.length;
+    instH.instanceMatrix.needsUpdate = true;
+    instV.instanceMatrix.needsUpdate = true;
+    if (instH.instanceColor) instH.instanceColor.needsUpdate = true;
+    if (instV.instanceColor) instV.instanceColor.needsUpdate = true;
+    edgeGeo.setDrawRange(0, total * 24);
+    edgeAttr.needsUpdate = true;
+    requestRender(true);
   }
 
   function maxLayers() { return parseInt($('maxl').value, 10); }
@@ -501,14 +765,9 @@ button:disabled:hover{filter:none}
     var kept = [];
     history.forEach(function (b) {
       if (b.p === remIdx) {
-        scene.remove(b.obj);
-        disposeBox(b.obj);
-        anims = anims.filter(function (a) { return a.obj !== b.obj; });
+        anims = anims.filter(function (a) { return a.box !== b; });
       } else {
-        if (b.p > remIdx) {
-          b.p--;
-          b.obj.userData.palletIndex = b.p;
-        }
+        if (b.p > remIdx) b.p--;
         kept.push(b);
       }
     });
@@ -516,6 +775,7 @@ button:disabled:hover{filter:none}
     pallets.splice(remIdx, 1);
     if (selectedPal >= pallets.length) selectedPal = pallets.length - 1;
     buildPallets();
+    rebuildAllBoxVisuals();
     updateEnvironment(true);
     updateStats();
     toast('Pallet ' + remId + ' dihapus');
@@ -527,20 +787,63 @@ button:disabled:hover{filter:none}
     var cap = maxLayers() * PER_LAYER;
     var pl = pallets[p];
     if (pl.n >= cap) { toast('Pallet ' + pl.id + ' sudah penuh'); return false; }
+
+    var needGrow = history.length + 1 > instCap;
     var layer = Math.floor(pl.n / PER_LAYER);
     var slot = (layer % 2 === 0 ? model.odd : model.even)[pl.n % PER_LAYER];
     var x = slot[0], z = slot[1], o = slot[2];
-    var mesh = new THREE.Mesh(o === 'h' ? geoH : geoV, boxMats[(layer + pl.n) % 3]);
-    mesh.add(new THREE.LineSegments(o === 'h' ? edgeH : edgeV, edgeMat));
-    mesh.castShadow = true; mesh.receiveShadow = true;
-    mesh.userData.palletIndex = p;
-    addLabels(mesh, o, nextKoli++);
     var ty = PH + layer * BH + BH / 2;
-    mesh.position.set(pl.x + x, ty + 3, pl.z + z);
-    scene.add(mesh);
-    anims.push({ obj: mesh, target: ty, v: 0 });
+    var box = {
+      p: p,
+      o: o,
+      x: pl.x + x,
+      y: ty + 3,
+      z: pl.z + z,
+      ty: ty,
+      shade: (layer + pl.n) % 3,
+      koli: nextKoli++,
+      instIdx: 0,
+      edgeIdx: history.length,
+      pageIdx: -1,
+      pageSlot: -1
+    };
+
     pl.n++;
-    history.push({ obj: mesh, p: p });
+    history.push(box);
+
+    if (needGrow) {
+      rebuildAllBoxVisuals();
+    } else {
+      ensureEdgeCap(history.length);
+      if (o === 'h') {
+        box.instIdx = boxesH.length;
+        boxesH.push(box);
+        instH.count = boxesH.length;
+        _mat4.makeTranslation(box.x, box.y, box.z);
+        instH.setMatrixAt(box.instIdx, _mat4);
+        instH.setColorAt(box.instIdx, shadeColors[box.shade]);
+        instH.instanceMatrix.needsUpdate = true;
+        if (instH.instanceColor) instH.instanceColor.needsUpdate = true;
+      } else {
+        box.instIdx = boxesV.length;
+        boxesV.push(box);
+        instV.count = boxesV.length;
+        _mat4.makeTranslation(box.x, box.y, box.z);
+        instV.setMatrixAt(box.instIdx, _mat4);
+        instV.setColorAt(box.instIdx, shadeColors[box.shade]);
+        instV.instanceMatrix.needsUpdate = true;
+        if (instV.instanceColor) instV.instanceColor.needsUpdate = true;
+      }
+      var hx = (o === 'h' ? BW : BD) / 2 - G / 2;
+      var hz = (o === 'h' ? BD : BW) / 2 - G / 2;
+      writeBoxEdges(box.edgeIdx, box.x, box.y, box.z, hx, (BH - G) / 2, hz);
+      edgeGeo.setDrawRange(0, history.length * 24);
+      edgeAttr.needsUpdate = true;
+      appendBoxLabel(box);
+    }
+
+    anims.push({ box: box, target: ty, v: 0 });
+    requestRender(true);
     updateStats();
     return true;
   }
@@ -565,9 +868,9 @@ button:disabled:hover{filter:none}
       return;
     }
     var last = history.splice(hIdx, 1)[0];
-    scene.remove(last.obj); disposeBox(last.obj);
-    anims = anims.filter(function (a) { return a.obj !== last.obj; });
+    anims = anims.filter(function (a) { return a.box !== last; });
     pallets[last.p].n--;
+    rebuildAllBoxVisuals();
     updateStats();
   }
 
@@ -581,24 +884,23 @@ button:disabled:hover{filter:none}
     var kept = [];
     history.forEach(function (b) {
       if (b.p === idx) {
-        scene.remove(b.obj);
-        disposeBox(b.obj);
-        anims = anims.filter(function (a) { return a.obj !== b.obj; });
+        anims = anims.filter(function (a) { return a.box !== b; });
       } else {
         kept.push(b);
       }
     });
     history = kept;
     pl.n = 0;
+    rebuildAllBoxVisuals();
     updateStats();
     toast('Pallet ' + pl.id + ' dikosongkan');
   }
 
   function clearAll() {
     stopRun();
-    history.forEach(function (b) { scene.remove(b.obj); disposeBox(b.obj); });
     history = []; anims = []; nextKoli = 1;
     pallets.forEach(function (p) { p.n = 0; });
+    rebuildAllBoxVisuals();
     updateStats();
   }
 
@@ -625,6 +927,25 @@ button:disabled:hover{filter:none}
     renderPalList();
   }
 
+  // Opsi performa
+  $('chkLabels').onchange = function () {
+    showLabels = this.checked;
+    labelGroup.visible = showLabels;
+    if (showLabels && history.some(function (b) { return b.pageIdx < 0; })) {
+      rebuildAllBoxVisuals();
+    }
+    requestRender(false);
+  };
+  $('chkShadow').onchange = function () {
+    showShadows = this.checked;
+    renderer.shadowMap.enabled = showShadows;
+    sun.castShadow = showShadows;
+    floorMat.needsUpdate = true;
+    boxInstMat.needsUpdate = true;
+    woodMat.needsUpdate = true;
+    requestRender(showShadows);
+  };
+
   // Pilihan arah tambah pallet
   var dirButtons = document.querySelectorAll('#palDir button');
   dirButtons.forEach(function (btn) {
@@ -636,7 +957,7 @@ button:disabled:hover{filter:none}
   $('addPal').onclick = function () { addPallet(selectedDir); };
   $('remPal').onclick = removePallet;
 
-  // Klik pallet atau box di area 3D untuk memilih pallet aktif
+  // Klik pallet atau box di area 3D untuk memilih pallet aktif (hemat: hanya 2 InstancedMesh + deck pallet)
   var raycaster = new THREE.Raycaster();
   var pointer = new THREE.Vector2();
   var downPos = null;
@@ -652,15 +973,20 @@ button:disabled:hover{filter:none}
     pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
-    var targets = palletPickTargets.concat(history.map(function (b) { return b.obj; }));
+    var targets = palletPickTargets.slice();
+    if (instH && instH.count > 0) targets.push(instH);
+    if (instV && instV.count > 0) targets.push(instV);
     var hits = raycaster.intersectObjects(targets, false);
     if (hits.length) {
-      var idx = hits[0].object.userData.palletIndex;
-      if (typeof idx === 'number' && idx !== selectedPal) {
-        selectedPal = idx;
-        buildPallets();
-        toast('Pallet ' + pallets[idx].id + ' dipilih');
+      var h = hits[0], idx;
+      if (h.object === instH && typeof h.instanceId === 'number' && boxesH[h.instanceId]) {
+        idx = boxesH[h.instanceId].p;
+      } else if (h.object === instV && typeof h.instanceId === 'number' && boxesV[h.instanceId]) {
+        idx = boxesV[h.instanceId].p;
+      } else {
+        idx = h.object.userData.palletIndex;
       }
+      selectPallet(idx);
     }
   });
   controls.addEventListener('start', function () { camGoal = null; });
@@ -695,10 +1021,21 @@ button:disabled:hover{filter:none}
   };
   setDesc();
   $('undoL').onclick = function () {
+    stopRun();
     var pl = pallets[selectedPal];
     if (!pl || pl.n === 0) { toast('Pallet ' + (pl ? pl.id : '') + ' sudah kosong'); return; }
     var k = (pl.n % PER_LAYER) || PER_LAYER;
-    for (var i = 0; i < k; i++) undo();
+    var removed = 0;
+    for (var i = history.length - 1; i >= 0 && removed < k; i--) {
+      if (history[i].p === selectedPal) {
+        var b = history.splice(i, 1)[0];
+        anims = anims.filter(function (a) { return a.box !== b; });
+        pl.n--;
+        removed++;
+      }
+    }
+    rebuildAllBoxVisuals();
+    updateStats();
   };
   $('undo').onclick = undo;
   $('clearPal').onclick = function () { clearPallet(selectedPal); };
@@ -716,20 +1053,44 @@ button:disabled:hover{filter:none}
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    requestRender(false);
   }
   if (window.ResizeObserver) new ResizeObserver(resize).observe(stage);
   window.addEventListener('resize', resize);
   resize();
 
   var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function flushDirtyLabelPages() {
+    for (var i = 0; i < labelPages.length; i++) {
+      var pg = labelPages[i];
+      if (pg.texDirty) { pg.tex.needsUpdate = true; pg.texDirty = false; }
+      if (pg.geoDirty) { pg.posAttr.needsUpdate = true; pg.uvAttr.needsUpdate = true; pg.geoDirty = false; }
+    }
+  }
+
   function loop() {
     requestAnimationFrame(loop);
+    var animActive = false;
+    var landed = false;
     for (var i = anims.length - 1; i >= 0; i--) {
       var a = anims[i];
-      if (reduce) { a.obj.position.y = a.target; anims.splice(i, 1); continue; }
-      a.v += 0.012;
-      a.obj.position.y -= a.v;
-      if (a.obj.position.y <= a.target) { a.obj.position.y = a.target; anims.splice(i, 1); }
+      var b = a.box;
+      if (reduce) {
+        b.y = a.target;
+        anims.splice(i, 1);
+        landed = true;
+      } else {
+        a.v += 0.012;
+        b.y -= a.v;
+        if (b.y <= a.target) { b.y = a.target; anims.splice(i, 1); landed = true; }
+      }
+      updateBoxVisual(b);
+      animActive = true;
+    }
+    if (animActive) {
+      needsRender = true;
+      shadowFrameTick++;
+      if (showShadows && (landed || shadowFrameTick % 3 === 0)) shadowDirty = true;
     }
     if (camGoal) {
       if (reduce) {
@@ -743,8 +1104,16 @@ button:disabled:hover{filter:none}
           camGoal = null;
         }
       }
+      needsRender = true;
     }
     controls.update();
+    if (!needsRender) return;
+    needsRender = false;
+    flushDirtyLabelPages();
+    if (shadowDirty && showShadows) {
+      renderer.shadowMap.needsUpdate = true;
+      shadowDirty = false;
+    }
     renderer.render(scene, camera);
   }
   loop();
