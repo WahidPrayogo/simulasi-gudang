@@ -42,12 +42,20 @@ button:hover{filter:brightness(1.07)}
 .pal-list button span{font-size:11px;opacity:.78}
 .pal-list button.active{border-color:var(--accent);background:var(--accent);color:var(--accent-ink);font-weight:700}
 .dir-row{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}
+.dir-row.tri{grid-template-columns:repeat(3,1fr)}
+.dir-row.duo{grid-template-columns:repeat(2,1fr)}
 .dir-row button{padding:6px 4px;font-size:13px;text-align:center}
 .dir-row button.active{border-color:var(--accent);background:var(--accent);color:var(--accent-ink);font-weight:700}
 button:disabled{opacity:.45;cursor:not-allowed}
 button:disabled:hover{filter:none}
 .bar{height:6px;background:var(--line);border-radius:3px;margin-top:12px;overflow:hidden}
 .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
+.koli-legend{display:flex;gap:12px;margin-top:6px;font-size:12px;color:var(--muted)}
+.koli-legend span{display:inline-flex;align-items:center;gap:5px}
+.koli-legend i{width:12px;height:12px;border-radius:2px;border:1px solid rgba(42,38,34,.35);display:inline-block}
+.koli-legend .sw-gb{background:#c79d66}
+.koli-legend .sw-gk{background:#92ba93}
+.koli-legend .sw-bk{background:#89adc9}
 .hint{margin-top:14px;font-size:12px;color:var(--muted)}
 </style>
 </head>
@@ -73,6 +81,19 @@ button:disabled:hover{filter:none}
   <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkShadow" checked> Tampilkan bayangan</label>
   <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkWorker" checked> Tampilkan pekerja gudang</label>
   <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkAdmin" checked> Tampilkan admin stok</label>
+  <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkEnv" checked> Lingkungan gudang</label>
+  <label class="chk" style="margin-top:6px"><input type="checkbox" id="chkProd" checked> Ruang produksi</label>
+  <label style="margin-top:10px">Tampilan kamera</label>
+  <div class="dir-row tri" id="camView" role="group" aria-label="Tampilan kamera">
+    <button type="button" data-view="gudang">Gudang</button>
+    <button type="button" data-view="produksi">Produksi</button>
+    <button type="button" data-view="semua" class="active">Semua</button>
+  </div>
+  <label style="margin-top:10px">Pintu ruangan</label>
+  <div class="dir-row duo" id="doorCtrls" role="group" aria-label="Kontrol pintu">
+    <button type="button" id="btnDockDoor">Muat: Tutup</button>
+    <button type="button" id="btnProdDoor">Produksi: Tutup</button>
+  </div>
 
   <div class="sec">
     <label style="margin-top:0">Pilih pallet aktif</label>
@@ -103,7 +124,18 @@ button:disabled:hover{filter:none}
 
   <div class="sec">
     <label id="boxTargetLbl" style="margin-top:0">Tumpukan: Pallet 1</label>
-    <div class="row" style="margin-top:6px">
+    <label for="koliType">Jenis koli</label>
+    <select id="koliType">
+      <option value="GB" selected>GB — Cokelat kardus</option>
+      <option value="GK">GK — Hijau sage</option>
+      <option value="BK">BK — Biru abu</option>
+    </select>
+    <div class="koli-legend" aria-label="Keterangan warna koli">
+      <span><i class="sw-gb"></i>GB</span>
+      <span><i class="sw-gk"></i>GK</span>
+      <span><i class="sw-bk"></i>BK</span>
+    </div>
+    <div class="row" style="margin-top:10px">
       <button class="main" id="add1">Tambah box</button>
       <button id="addL">Tambah 1 layer</button>
       <button id="addP">Isi pallet penuh</button>
@@ -133,6 +165,12 @@ button:disabled:hover{filter:none}
   var PAL = 1.1, BW = 0.55, BD = 0.275, BH = 0.11, PH = 0.12, G = 0.006;
   var PCOLS = 1, PROWS = 1, SP = 1.6, PER_LAYER = 8;
   var $ = function (id) { return document.getElementById(id); };
+  var KOLI_TYPES = { GB: true, GK: true, BK: true };
+  function getSelectedKoliType() {
+    var el = $('koliType');
+    var k = el && el.value ? el.value : 'GB';
+    return KOLI_TYPES[k] ? k : 'GB';
+  }
 
   // Layer ganjil (1, 3, 5, ...): 2 tegak di kiri, 4 melintang di tengah, 2 tegak di kanan
   var SLOTS_ODD = [
@@ -189,13 +227,913 @@ button:disabled:hover{filter:none}
   scene.add(sun);
   scene.add(sun.target);
 
-  // Lantai
-  var floorMat = new THREE.MeshStandardMaterial({ color: 0x93989c, roughness: 0.96 });
+  // Lantai semen dengan tekstur halus
+  var showEnv = true;
+  function createCementFloorTexture() {
+    var cv = document.createElement('canvas');
+    cv.width = 512; cv.height = 512;
+    var cx = cv.getContext('2d');
+    cx.fillStyle = '#93989c';
+    cx.fillRect(0, 0, 512, 512);
+    // Variasi halus pori beton (deterministik agar stabil & cepat)
+    var seed = 42;
+    function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+    for (var i = 0; i < 3200; i++) {
+      var px = Math.floor(rnd() * 512);
+      var py = Math.floor(rnd() * 512);
+      var sz = rnd() > 0.78 ? 3 : 2;
+      var v = rnd() > 0.5 ? 160 : 128;
+      var a = (0.04 + rnd() * 0.06).toFixed(3);
+      cx.fillStyle = 'rgba(' + v + ',' + (v + 2) + ',' + (v + 4) + ',' + a + ')';
+      cx.fillRect(px, py, sz, sz);
+    }
+    // Nat / sambungan ekspansi beton
+    cx.strokeStyle = 'rgba(72, 76, 82, 0.28)';
+    cx.lineWidth = 2;
+    cx.strokeRect(1, 1, 510, 510);
+    cx.beginPath();
+    cx.moveTo(256, 0); cx.lineTo(256, 512);
+    cx.moveTo(0, 256); cx.lineTo(512, 256);
+    cx.stroke();
+    var tex = new THREE.CanvasTexture(cv);
+    if (THREE.RepeatWrapping) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+    }
+    tex.anisotropy = 4;
+    return tex;
+  }
+  var cementTex = createCementFloorTexture();
+  var floorMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: cementTex, roughness: 0.95 });
   var floorW = 4, floorD = 4;
   var floor = new THREE.Mesh(new THREE.PlaneGeometry(floorW, floorD), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
   scene.add(floor);
+
+  // Lingkungan gudang realistis (rendah draw-call, tanpa mengganggu jalur & kamera depan)
+  var envGroup = new THREE.Group();
+  scene.add(envGroup);
+  var envBoundsKey = '';
+  var dockDoorOpen = false, dockDoorProg = 0;
+  var dockDoorRef = { mesh: null, doorH: 2.65 };
+  var prodDoorOpen = false, prodDoorProg = 0;
+  var prodDoorRef = { pivot: null, hitMeshes: [] };
+  var envMats = {
+    wallUpper: new THREE.MeshStandardMaterial({ color: 0xd4d8dc, roughness: 0.92 }),
+    wallDado: new THREE.MeshStandardMaterial({ color: 0x5c6670, roughness: 0.88 }),
+    wallTrim: new THREE.MeshStandardMaterial({ color: 0x3b4248, roughness: 0.78 }),
+    safetyYellow: new THREE.MeshStandardMaterial({ color: 0xe0b020, roughness: 0.62 }),
+    safetyYellowFlat: new THREE.MeshBasicMaterial({ color: 0xe0b020, depthWrite: false, transparent: true, opacity: 0.88 }),
+    whiteLineFlat: new THREE.MeshBasicMaterial({ color: 0xf4f4f0, depthWrite: false, transparent: true, opacity: 0.72 }),
+    steelCol: new THREE.MeshStandardMaterial({ color: 0x454f58, roughness: 0.62, metalness: 0.25 }),
+    truss: new THREE.MeshStandardMaterial({ color: 0x525c65, roughness: 0.7, metalness: 0.2 }),
+    ledHousing: new THREE.MeshStandardMaterial({ color: 0x3e444a, roughness: 0.55 }),
+    ledGlow: new THREE.MeshBasicMaterial({ color: 0xfafcff }),
+    fireRed: new THREE.MeshStandardMaterial({ color: 0xb92b27, roughness: 0.42, metalness: 0.15 }),
+    darkMetal: new THREE.MeshStandardMaterial({ color: 0x2a2f35, roughness: 0.5, metalness: 0.35 }),
+    asphalt: new THREE.MeshStandardMaterial({ color: 0x565b61, roughness: 0.96 }),
+    truckWhite: new THREE.MeshStandardMaterial({ color: 0xeff2f5, roughness: 0.42, metalness: 0.12 }),
+    truckBed: new THREE.MeshStandardMaterial({ color: 0x3b4958, roughness: 0.58, metalness: 0.25 }),
+    truckGlass: new THREE.MeshStandardMaterial({ color: 0x364a5c, roughness: 0.18, metalness: 0.35 }),
+    tireRubber: new THREE.MeshStandardMaterial({ color: 0x23262a, roughness: 0.92 }),
+    rimSilver: new THREE.MeshStandardMaterial({ color: 0xc2c9d0, roughness: 0.35, metalness: 0.65 }),
+    headlight: new THREE.MeshBasicMaterial({ color: 0xfff5cc }),
+    taillight: new THREE.MeshBasicMaterial({ color: 0xd9382e }),
+    blinker: new THREE.MeshBasicMaterial({ color: 0xf29c24 }),
+    cargoGB: new THREE.MeshStandardMaterial({ color: 0xc79d66, roughness: 0.86 }),
+    cargoGK: new THREE.MeshStandardMaterial({ color: 0x92ba93, roughness: 0.86 }),
+    cargoBK: new THREE.MeshStandardMaterial({ color: 0x89adc9, roughness: 0.86 })
+  };
+
+  function createCorrugatedDoorTex() {
+    var cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 256;
+    var cx = cv.getContext('2d');
+    cx.fillStyle = '#aeb6bd';
+    cx.fillRect(0, 0, 256, 256);
+    for (var y = 0; y < 256; y += 16) {
+      cx.fillStyle = '#9aa3ab';
+      cx.fillRect(0, y, 256, 4);
+      cx.fillStyle = '#c5cdd4';
+      cx.fillRect(0, y + 4, 256, 3);
+    }
+    // Strip kuning hitam di bawah pintu dock
+    cx.fillStyle = '#e0b020';
+    cx.fillRect(0, 232, 256, 24);
+    cx.fillStyle = '#26292e';
+    for (var x = -24; x < 280; x += 32) {
+      cx.beginPath();
+      cx.moveTo(x, 256); cx.lineTo(x + 14, 256); cx.lineTo(x + 30, 232); cx.lineTo(x + 16, 232);
+      cx.closePath(); cx.fill();
+    }
+    return new THREE.CanvasTexture(cv);
+  }
+  envMats.dockDoor = new THREE.MeshStandardMaterial({ map: createCorrugatedDoorTex(), roughness: 0.65, metalness: 0.25 });
+
+  function makeSignTex(text, bg, fg, w, h, fontPx) {
+    var cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    var cx = cv.getContext('2d');
+    if (bg) { cx.fillStyle = bg; cx.fillRect(0, 0, w, h); }
+    else cx.clearRect(0, 0, w, h);
+    cx.font = 'bold ' + fontPx + 'px "Trebuchet MS", "Segoe UI", sans-serif';
+    cx.fillStyle = fg;
+    cx.textAlign = 'center';
+    cx.textBaseline = 'middle';
+    cx.fillText(text, w / 2, h / 2 + 1);
+    return new THREE.CanvasTexture(cv);
+  }
+  var signCache = {};
+  function getSignMat(text, bg, fg, w, h, fontPx, transparent) {
+    var key = [text, bg, fg, w, h, fontPx, transparent ? 1 : 0].join('|');
+    if (!signCache[key]) {
+      signCache[key] = new THREE.MeshBasicMaterial({
+        map: makeSignTex(text, bg, fg, w, h, fontPx),
+        transparent: !!transparent,
+        depthWrite: !transparent
+      });
+    }
+    return signCache[key];
+  }
+
+  function isSharedEnvMat(m) {
+    for (var k in envMats) if (envMats[k] === m) return true;
+    for (var sk in signCache) if (signCache[sk] === m) return true;
+    return false;
+  }
+
+  function clearEnvGroup() {
+    while (envGroup.children.length) {
+      var ch = envGroup.children[0];
+      envGroup.remove(ch);
+      ch.traverse(function (o) {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material && !isSharedEnvMat(o.material)) o.material.dispose();
+      });
+    }
+    dockDoorRef.mesh = null;
+  }
+
+  function addEnvBox(w, h, d, mat, x, y, z, ry) {
+    var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    if (ry) m.rotation.y = ry;
+    envGroup.add(m);
+    return m;
+  }
+
+  function addFloorStripe(w, d, mat, x, z, y) {
+    var m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, y || 0.005, z);
+    envGroup.add(m);
+    return m;
+  }
+
+  function rebuildWarehouseEnv(b, minX, maxX, minZ, maxZ) {
+    envGroup.visible = showEnv;
+    if (!showEnv) return;
+    var rMinX = Math.round(minX * 2.5) / 2.5;
+    var rMaxX = Math.round(maxX * 2.5) / 2.5;
+    var rMinZ = Math.round(minZ * 2.5) / 2.5;
+    var rMaxZ = Math.round(maxZ * 2.5) / 2.5;
+    var bMinX = Math.round(b.minX * 10) / 10;
+    var bMaxX = Math.round(b.maxX * 10) / 10;
+    var bMinZ = Math.round(b.minZ * 10) / 10;
+    var bMaxZ = Math.round(b.maxZ * 10) / 10;
+    var key = [rMinX, rMaxX, rMinZ, rMaxZ, bMinX, bMaxX, bMinZ, bMaxZ].join(',');
+    if (key === envBoundsKey) return;
+    envBoundsKey = key;
+    clearEnvGroup();
+
+    var roomW = rMaxX - rMinX;
+    var roomD = rMaxZ - rMinZ;
+    var roomCX = (rMinX + rMaxX) / 2;
+    var wallH = 4.4;
+    var dadoH = 1.1;
+    var wallT = 0.14;
+    var sideEndZ = Math.min(rMaxZ - 1.2, Math.max(bMaxZ + 1.0, rMinZ + 4.2));
+    var sideLen = Math.max(3.6, sideEndZ - rMinZ);
+    var sideCZ = rMinZ + sideLen / 2;
+
+    // 1. Dinding belakang (utuh)
+    addEnvBox(roomW + wallT, wallH, wallT, envMats.wallUpper, roomCX, wallH / 2, rMinZ - wallT / 2);
+    addEnvBox(roomW + wallT, dadoH, wallT + 0.015, envMats.wallDado, roomCX, dadoH / 2, rMinZ - wallT / 2 + 0.008);
+    addEnvBox(roomW + wallT, 0.075, wallT + 0.025, envMats.safetyYellow, roomCX, dadoH + 0.038, rMinZ - wallT / 2 + 0.012);
+    addEnvBox(roomW + wallT, 0.09, wallT + 0.03, envMats.wallTrim, roomCX, 0.045, rMinZ - wallT / 2 + 0.014);
+
+    // Hitung ukuran pintu dock AREA MUAT lebih awal agar dinding kanan terpotong rapi
+    var doorZ = Math.min(sideEndZ - 1.25, Math.max(rMinZ + 2.2, sideCZ + 0.3));
+    var doorW = Math.min(2.1, Math.max(1.5, sideLen - 1.2));
+    var doorH = 2.65;
+
+    // 2. Dinding samping kiri & kanan (sisi kiri diganti sekat kaca jika ruang produksi aktif; sisi kanan berlubang di pintu dock)
+    [-1, 1].forEach(function (side) {
+      if (side < 0 && typeof showProd !== 'undefined' && showProd) return;
+      var wx = side < 0 ? rMinX - wallT / 2 : rMaxX + wallT / 2;
+      var inOff = side < 0 ? 0.008 : -0.008;
+      if (side < 0) {
+        addEnvBox(wallT, wallH, sideLen, envMats.wallUpper, wx, wallH / 2, sideCZ);
+        addEnvBox(wallT + 0.015, dadoH, sideLen, envMats.wallDado, wx + inOff, dadoH / 2, sideCZ);
+        addEnvBox(wallT + 0.025, 0.075, sideLen, envMats.safetyYellow, wx + inOff * 1.4, dadoH + 0.038, sideCZ);
+        addEnvBox(wallT + 0.03, 0.09, sideLen, envMats.wallTrim, wx + inOff * 1.6, 0.045, sideCZ);
+      } else {
+        var rw1End = Math.max(rMinZ, doorZ - doorW / 2);
+        var rw1Len = rw1End - rMinZ;
+        var rw1CZ = (rMinZ + rw1End) / 2;
+        if (rw1Len > 0.05) {
+          addEnvBox(wallT, wallH, rw1Len, envMats.wallUpper, wx, wallH / 2, rw1CZ);
+          addEnvBox(wallT + 0.015, dadoH, rw1Len, envMats.wallDado, wx + inOff, dadoH / 2, rw1CZ);
+          addEnvBox(wallT + 0.025, 0.075, rw1Len, envMats.safetyYellow, wx + inOff * 1.4, dadoH + 0.038, rw1CZ);
+          addEnvBox(wallT + 0.03, 0.09, rw1Len, envMats.wallTrim, wx + inOff * 1.6, 0.045, rw1CZ);
+        }
+        var rw2Start = Math.min(sideEndZ, doorZ + doorW / 2);
+        var rw2Len = sideEndZ - rw2Start;
+        var rw2CZ = (rw2Start + sideEndZ) / 2;
+        if (rw2Len > 0.05) {
+          addEnvBox(wallT, wallH, rw2Len, envMats.wallUpper, wx, wallH / 2, rw2CZ);
+          addEnvBox(wallT + 0.015, dadoH, rw2Len, envMats.wallDado, wx + inOff, dadoH / 2, rw2CZ);
+          addEnvBox(wallT + 0.025, 0.075, rw2Len, envMats.safetyYellow, wx + inOff * 1.4, dadoH + 0.038, rw2CZ);
+          addEnvBox(wallT + 0.03, 0.09, rw2Len, envMats.wallTrim, wx + inOff * 1.6, 0.045, rw2CZ);
+        }
+        // Dinding atas pintu dock (lintel)
+        addEnvBox(wallT, wallH - doorH, doorW, envMats.wallUpper, wx, doorH + (wallH - doorH) / 2, doorZ);
+      }
+    });
+
+    // 3. Kolom baja struktural + pelindung kuning
+    var colCount = Math.max(2, Math.floor(roomW / 3.4) + 1);
+    for (var ci = 0; ci < colCount; ci++) {
+      var cxCol = colCount === 1 ? roomCX : rMinX + (roomW * ci) / (colCount - 1);
+      addEnvBox(0.22, wallH, 0.22, envMats.steelCol, cxCol, wallH / 2, rMinZ + 0.06);
+      addEnvBox(0.28, 0.56, 0.28, envMats.safetyYellow, cxCol, 0.28, rMinZ + 0.06);
+    }
+    [-1, 1].forEach(function (side) {
+      var cxEnd = side < 0 ? rMinX + 0.06 : rMaxX - 0.06;
+      addEnvBox(0.22, wallH, 0.22, envMats.steelCol, cxEnd, wallH / 2, sideEndZ);
+      addEnvBox(0.28, 0.56, 0.28, envMats.safetyYellow, cxEnd, 0.28, sideEndZ);
+    });
+
+    // 4. Pintu rolling shutter dock di dinding kanan (bisa naik/turun)
+    var dockMesh = addEnvBox(0.06, doorH, doorW, envMats.dockDoor, rMaxX + 0.04, doorH / 2, doorZ);
+    dockMesh.userData.doorType = 'dock';
+    dockDoorRef.mesh = dockMesh;
+    dockDoorRef.doorH = doorH;
+    var dsY = Math.max(0.06, 1 - dockDoorProg);
+    dockMesh.scale.y = dsY;
+    dockMesh.position.y = doorH - (doorH * dsY) / 2;
+    addEnvBox(0.16, doorH + 0.16, 0.1, envMats.darkMetal, rMaxX + 0.04, (doorH + 0.16) / 2, doorZ - doorW / 2 - 0.04);
+    addEnvBox(0.16, doorH + 0.16, 0.1, envMats.darkMetal, rMaxX + 0.04, (doorH + 0.16) / 2, doorZ + doorW / 2 + 0.04);
+    // Boks gulungan rolling shutter di bagian atas
+    addEnvBox(0.22, 0.22, doorW + 0.24, envMats.darkMetal, rMaxX + 0.02, doorH + 0.09, doorZ);
+    // Bollard kuning di kanan-kiri pintu dock
+    [-1, 1].forEach(function (bs) {
+      var bol = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.72, 10), envMats.safetyYellow);
+      bol.position.set(rMaxX - 0.24, 0.36, doorZ + bs * (doorW / 2 + 0.18));
+      envGroup.add(bol);
+    });
+    // Papan AREA MUAT di atas pintu dock
+    var dockSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.1, 0.24),
+      getSignMat('AREA MUAT', '#263038', '#f2c12e', 256, 64, 34, false)
+    );
+    dockSign.rotation.y = -Math.PI / 2;
+    dockSign.position.set(rMaxX - 0.07, doorH + 0.38, doorZ);
+    envGroup.add(dockSign);
+
+    // 5. Area parkir luar & mobil pickup di sebelah kanan (AREA MUAT)
+    var apronW = 5.4;
+    var apronD = Math.max(doorW + 2.2, 4.2);
+    var apronCX = rMaxX + apronW / 2;
+    var apronMesh = new THREE.Mesh(new THREE.PlaneGeometry(apronW, apronD), envMats.asphalt);
+    apronMesh.rotation.x = -Math.PI / 2;
+    apronMesh.position.set(apronCX, 0.001, doorZ);
+    apronMesh.receiveShadow = true;
+    envGroup.add(apronMesh);
+    // Garis panduan parkir kuning di aspal luar
+    addFloorStripe(3.95, 0.06, envMats.safetyYellowFlat, rMaxX + 2.35, doorZ - 1.15, 0.004);
+    addFloorStripe(3.95, 0.06, envMats.safetyYellowFlat, rMaxX + 2.35, doorZ + 1.15, 0.004);
+    addFloorStripe(0.06, 2.36, envMats.safetyYellowFlat, rMaxX + 0.38, doorZ, 0.004);
+
+    // Mobil pickup menghadap +X (bak belakang menghadap pintu dock)
+    var pickup = new THREE.Group();
+    pickup.position.set(rMaxX + 2.38, 0, doorZ);
+    envGroup.add(pickup);
+    function addTruckPart(geo, mat, x, y, z, rx, ry, rz) {
+      var tm = new THREE.Mesh(geo, mat);
+      tm.position.set(x, y, z);
+      if (rx) tm.rotation.x = rx;
+      if (ry) tm.rotation.y = ry;
+      if (rz) tm.rotation.z = rz;
+      tm.castShadow = true;
+      tm.receiveShadow = true;
+      pickup.add(tm);
+      return tm;
+    }
+    // 4 Roda (ban karet + velg silver)
+    [[-1.08, -0.74], [-1.08, 0.74], [1.14, -0.74], [1.14, 0.74]].forEach(function (wc) {
+      addTruckPart(new THREE.CylinderGeometry(0.32, 0.32, 0.21, 16), envMats.tireRubber, wc[0], 0.32, wc[1], Math.PI / 2, 0, 0);
+      addTruckPart(new THREE.CylinderGeometry(0.18, 0.18, 0.225, 12), envMats.rimSilver, wc[0], 0.32, wc[1], Math.PI / 2, 0, 0);
+    });
+    // Sasis bawah & bumper
+    addTruckPart(new THREE.BoxGeometry(3.45, 0.16, 1.06), envMats.darkMetal, 0.0, 0.44, 0);
+    addTruckPart(new THREE.BoxGeometry(0.16, 0.18, 1.62), envMats.darkMetal, -1.86, 0.48, 0);
+    addTruckPart(new THREE.BoxGeometry(0.18, 0.22, 1.64), envMats.darkMetal, 1.84, 0.48, 0);
+    // Bak belakang terbuka (pickup bed)
+    addTruckPart(new THREE.BoxGeometry(2.12, 0.14, 1.58), envMats.truckBed, -0.76, 0.62, 0);
+    addTruckPart(new THREE.BoxGeometry(2.12, 0.42, 0.08), envMats.truckBed, -0.76, 0.90, -0.75);
+    addTruckPart(new THREE.BoxGeometry(2.12, 0.42, 0.08), envMats.truckBed, -0.76, 0.90, 0.75);
+    addTruckPart(new THREE.BoxGeometry(0.08, 0.42, 1.58), envMats.truckBed, -1.78, 0.90, 0);
+    addTruckPart(new THREE.BoxGeometry(0.08, 0.42, 1.58), envMats.truckBed, 0.26, 0.90, 0);
+    // Rel pelindung belakang kabin
+    [-0.72, 0.72].forEach(function (rz) {
+      addTruckPart(new THREE.BoxGeometry(0.05, 0.56, 0.05), envMats.darkMetal, 0.27, 1.38, rz);
+    });
+    addTruckPart(new THREE.BoxGeometry(0.05, 0.05, 1.49), envMats.darkMetal, 0.27, 1.64, 0);
+    addTruckPart(new THREE.BoxGeometry(0.04, 0.04, 1.44), envMats.darkMetal, 0.27, 1.38, 0);
+    // Muatan koli gula di bak pickup (GB / GK / BK)
+    var cargoLayout = [
+      [-1.30, 0.85, -0.34, envMats.cargoGB], [-1.30, 0.85, 0.26, envMats.cargoGB],
+      [-0.74, 0.85, -0.34, envMats.cargoGK], [-0.74, 0.85, 0.26, envMats.cargoBK],
+      [-0.18, 0.85, -0.34, envMats.cargoGB], [-0.18, 0.85, 0.26, envMats.cargoGB],
+      [-1.30, 1.15, -0.34, envMats.cargoGB], [-0.74, 1.15, 0.26, envMats.cargoGK]
+    ];
+    cargoLayout.forEach(function (cl) {
+      addTruckPart(new THREE.BoxGeometry(0.46, 0.28, 0.44), cl[3], cl[0], cl[1], cl[2]);
+    });
+    // Kabin depan pickup (putih niaga)
+    addTruckPart(new THREE.BoxGeometry(1.42, 0.62, 1.56), envMats.truckWhite, 1.06, 0.84, 0);
+    addTruckPart(new THREE.BoxGeometry(0.96, 0.62, 1.50), envMats.truckWhite, 0.84, 1.42, 0);
+    // Atap kabin
+    addTruckPart(new THREE.BoxGeometry(1.02, 0.08, 1.52), envMats.truckWhite, 0.84, 1.74, 0);
+    // Kaca depan & kaca samping
+    addTruckPart(new THREE.BoxGeometry(0.05, 0.50, 1.32), envMats.truckGlass, 1.38, 1.39, 0, 0, 0, -0.22);
+    addTruckPart(new THREE.BoxGeometry(0.66, 0.42, 0.04), envMats.truckGlass, 0.90, 1.38, -0.75);
+    addTruckPart(new THREE.BoxGeometry(0.66, 0.42, 0.04), envMats.truckGlass, 0.90, 1.38, 0.75);
+    // Spion kiri-kanan
+    addTruckPart(new THREE.BoxGeometry(0.08, 0.14, 0.12), envMats.darkMetal, 1.24, 1.26, -0.86);
+    addTruckPart(new THREE.BoxGeometry(0.08, 0.14, 0.12), envMats.darkMetal, 1.24, 1.26, 0.86);
+    // Grille depan, lampu utama, sein, & lampu belakang
+    addTruckPart(new THREE.BoxGeometry(0.05, 0.24, 0.96), envMats.darkMetal, 1.77, 0.82, 0);
+    [-0.58, 0.58].forEach(function (lz) {
+      addTruckPart(new THREE.BoxGeometry(0.06, 0.16, 0.22), envMats.headlight, 1.77, 0.86, lz);
+      addTruckPart(new THREE.BoxGeometry(0.06, 0.08, 0.12), envMats.blinker, 1.77, 0.72, lz);
+      addTruckPart(new THREE.BoxGeometry(0.06, 0.14, 0.18), envMats.taillight, -1.82, 0.86, lz);
+    });
+    // Plat nomor depan & belakang
+    addTruckPart(new THREE.BoxGeometry(0.04, 0.11, 0.34), envMats.truckWhite, 1.93, 0.48, 0);
+    addTruckPart(new THREE.BoxGeometry(0.04, 0.11, 0.34), envMats.truckWhite, -1.94, 0.48, 0);
+
+
+    // 6. APAR di kolom kiri dinding belakang
+    var aparX = rMinX + 0.28;
+    var aparCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.52, 10), envMats.fireRed);
+    aparCyl.position.set(aparX, 0.92, rMinZ + 0.16);
+    envGroup.add(aparCyl);
+    addEnvBox(0.06, 0.1, 0.06, envMats.darkMetal, aparX, 1.21, rMinZ + 0.16);
+    var aparSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.2),
+      getSignMat('APAR', '#b92b27', '#ffffff', 128, 80, 36, false)
+    );
+    aparSign.position.set(aparX, 1.56, rMinZ + 0.09);
+    envGroup.add(aparSign);
+
+    // 7. Rangka atap baja (truss) & lampu LED high-bay
+    var trussCount = Math.max(2, Math.floor(sideLen / 2.6) + 1);
+    for (var ti = 0; ti < trussCount; ti++) {
+      var tz = rMinZ + 0.35 + ((sideLen - 0.7) * ti) / Math.max(1, trussCount - 1);
+      addEnvBox(roomW, 0.14, 0.12, envMats.truss, roomCX, wallH - 0.08, tz);
+      // 2 lampu LED per rangka
+      var lOff = Math.max(1.2, roomW * 0.26);
+      [-1, 1].forEach(function (ls) {
+        addEnvBox(0.95, 0.055, 0.24, envMats.ledHousing, roomCX + ls * lOff, wallH - 0.20, tz);
+        addEnvBox(0.86, 0.015, 0.18, envMats.ledGlow, roomCX + ls * lOff, wallH - 0.23, tz);
+      });
+    }
+
+    // 8. Marka lantai keselamatan kuning di sekitar area tumpukan aktif
+    var mX0 = b.minX - 0.42, mX1 = b.maxX + 0.42;
+    var mZ0 = b.minZ - 0.42, mZ1 = b.maxZ + 0.42;
+    var sw = 0.065;
+    addFloorStripe(mX1 - mX0 + sw, sw, envMats.safetyYellowFlat, (mX0 + mX1) / 2, mZ0);
+    addFloorStripe(mX1 - mX0 + sw, sw, envMats.safetyYellowFlat, (mX0 + mX1) / 2, mZ1);
+    addFloorStripe(sw, mZ1 - mZ0 + sw, envMats.safetyYellowFlat, mX0, (mZ0 + mZ1) / 2);
+    addFloorStripe(sw, mZ1 - mZ0 + sw, envMats.safetyYellowFlat, mX1, (mZ0 + mZ1) / 2);
+
+    // Garis putus-putus jalur inspeksi / pejalan kaki di depan area pallet
+    var walkZ = Math.min(rMaxZ - 0.25, mZ1 + 0.48);
+    var dashStart = rMinX + 0.5, dashEnd = rMaxX - 0.5;
+    for (var dx = dashStart; dx < dashEnd - 0.3; dx += 0.72) {
+      addFloorStripe(0.42, 0.045, envMats.whiteLineFlat, dx + 0.21, walkZ, 0.004);
+    }
+
+    // Stensil lantai AREA SIMPAN
+    var floorDecal = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.25, 0.26),
+      getSignMat('AREA SIMPAN', '', 'rgba(240, 200, 48, 0.85)', 512, 108, 62, true)
+    );
+    floorDecal.rotation.x = -Math.PI / 2;
+    floorDecal.position.set(b.cx, 0.006, mZ1 + 0.21);
+    envGroup.add(floorDecal);
+  }
+
+  // Ruang produksi di sisi kiri: oven besar, mesin ayak besar, sekat kaca, & 2 pekerja produksi
+  var showProd = true;
+  var PROD_W = 5.4;
+  var prodGroup = new THREE.Group();
+  scene.add(prodGroup);
+  var prodBoundsKey = '';
+  var prodBounds = { minX: -9.0, maxX: -3.6, minZ: -2.4, maxZ: 2.8, cx: -6.3, cz: 0.2 };
+  var prodAnimRefs = { sifterDeck: null, sifterBaseX: 0, sifterBaseZ: 0, ovenGlowMat: null, workers: [] };
+  var prodTime = 0;
+
+  function createProdFloorTex() {
+    var cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 256;
+    var cx = cv.getContext('2d');
+    cx.fillStyle = '#858f96';
+    cx.fillRect(0, 0, 256, 256);
+    cx.strokeStyle = 'rgba(220, 232, 240, 0.16)';
+    cx.lineWidth = 2;
+    cx.strokeRect(1, 1, 254, 254);
+    cx.beginPath();
+    cx.moveTo(128, 0); cx.lineTo(128, 256);
+    cx.moveTo(0, 128); cx.lineTo(256, 128);
+    cx.stroke();
+    var tex = new THREE.CanvasTexture(cv);
+    if (THREE.RepeatWrapping) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+    }
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  function createOvenPanelTex() {
+    var cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 192;
+    var cx = cv.getContext('2d');
+    cx.fillStyle = '#313942';
+    cx.fillRect(0, 0, 128, 192);
+    cx.fillStyle = '#18221e';
+    cx.fillRect(14, 18, 100, 46);
+    cx.fillStyle = '#6cf0a8';
+    cx.font = 'bold 28px monospace';
+    cx.textAlign = 'center';
+    cx.textBaseline = 'middle';
+    cx.fillText('85°C', 64, 41);
+    cx.fillStyle = '#38d96d';
+    cx.beginPath(); cx.arc(32, 92, 9, 0, Math.PI * 2); cx.fill();
+    cx.fillStyle = '#f2b824';
+    cx.beginPath(); cx.arc(64, 92, 9, 0, Math.PI * 2); cx.fill();
+    cx.fillStyle = '#d9483b';
+    cx.beginPath(); cx.arc(96, 92, 9, 0, Math.PI * 2); cx.fill();
+    // Tombol kontrol & emergency stop
+    cx.fillStyle = '#5a6672';
+    cx.fillRect(20, 120, 36, 20);
+    cx.fillRect(72, 120, 36, 20);
+    cx.fillStyle = '#e0b020';
+    cx.beginPath(); cx.arc(64, 162, 18, 0, Math.PI * 2); cx.fill();
+    cx.fillStyle = '#c92a2a';
+    cx.beginPath(); cx.arc(64, 162, 12, 0, Math.PI * 2); cx.fill();
+    return new THREE.CanvasTexture(cv);
+  }
+
+  var prodFloorTex = createProdFloorTex();
+  var prodOvenPanelTex = createOvenPanelTex();
+  var prodMats = {
+    floor: new THREE.MeshStandardMaterial({ color: 0xffffff, map: prodFloorTex, roughness: 0.78 }),
+    steel: new THREE.MeshStandardMaterial({ color: 0xb8c1c8, roughness: 0.36, metalness: 0.55 }),
+    steelDark: new THREE.MeshStandardMaterial({ color: 0x626c75, roughness: 0.48, metalness: 0.45 }),
+    machineBlue: new THREE.MeshStandardMaterial({ color: 0x2f5f8f, roughness: 0.5, metalness: 0.25 }),
+    safetyOrange: new THREE.MeshStandardMaterial({ color: 0xd96b27, roughness: 0.48, metalness: 0.15 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0xbde0f2, transparent: true, opacity: 0.22, roughness: 0.12, metalness: 0.1, depthWrite: false }),
+    ovenGlow: new THREE.MeshBasicMaterial({ color: 0xffa43b, transparent: true, opacity: 0.85 }),
+    ovenPanel: new THREE.MeshBasicMaterial({ map: prodOvenPanelTex }),
+    sugar: new THREE.MeshStandardMaterial({ color: 0xf4f0e6, roughness: 0.92 }),
+    sack: new THREE.MeshStandardMaterial({ color: 0xe6e2d8, roughness: 0.9 }),
+    coat: new THREE.MeshStandardMaterial({ color: 0xdfe8f0, roughness: 0.82 }),
+    pants: new THREE.MeshStandardMaterial({ color: 0x3f4852, roughness: 0.88 }),
+    apron: new THREE.MeshStandardMaterial({ color: 0x6998c2, roughness: 0.76 }),
+    cap: new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.72 }),
+    mask: new THREE.MeshStandardMaterial({ color: 0x8cc2e8, roughness: 0.8 }),
+    skin: new THREE.MeshStandardMaterial({ color: 0xe6be9e, roughness: 0.76 }),
+    boot: new THREE.MeshStandardMaterial({ color: 0xedeff2, roughness: 0.65 })
+  };
+
+  function isSharedProdMat(m) {
+    if (isSharedEnvMat(m)) return true;
+    for (var k in prodMats) if (prodMats[k] === m) return true;
+    return false;
+  }
+
+  function clearProdGroup() {
+    while (prodGroup.children.length) {
+      var ch = prodGroup.children[0];
+      prodGroup.remove(ch);
+      ch.traverse(function (o) {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material && !isSharedProdMat(o.material)) o.material.dispose();
+      });
+    }
+    prodAnimRefs.sifterDeck = null;
+    prodAnimRefs.workers = [];
+    prodDoorRef.pivot = null;
+    prodDoorRef.hitMeshes = [];
+  }
+
+  function addProdPart(parent, geo, mat, x, y, z, rx, ry, rz) {
+    var m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rx) m.rotation.x = rx;
+    if (ry) m.rotation.y = ry;
+    if (rz) m.rotation.z = rz;
+    parent.add(m);
+    return m;
+  }
+
+  function buildProductionWorker(hasScoop) {
+    var g = new THREE.Group();
+    // Sepatu boot putih sanitasi
+    [-0.10, 0.10].forEach(function (lx) {
+      addProdPart(g, new THREE.BoxGeometry(0.11, 0.09, 0.22), prodMats.boot, lx, 0.045, 0.03);
+      addProdPart(g, new THREE.BoxGeometry(0.115, 0.68, 0.135), prodMats.pants, lx, 0.43, 0);
+    });
+    // Badan (seragam jas produksi putih kebiruan + apron biru muda)
+    var torso = new THREE.Group();
+    torso.position.set(0, 0.78, 0);
+    g.add(torso);
+    addProdPart(torso, new THREE.BoxGeometry(0.36, 0.52, 0.21), prodMats.coat, 0, 0.26, 0);
+    addProdPart(torso, new THREE.BoxGeometry(0.28, 0.54, 0.02), prodMats.apron, 0, 0.20, 0.112);
+
+    // Kepala + masker biru muda + hairnet putih
+    var head = new THREE.Group();
+    head.position.set(0, 0.66, 0);
+    torso.add(head);
+    addProdPart(head, new THREE.BoxGeometry(0.22, 0.24, 0.21), prodMats.skin, 0, 0.03, 0);
+    addProdPart(head, new THREE.BoxGeometry(0.20, 0.085, 0.03), prodMats.mask, 0, -0.025, 0.105);
+    addProdPart(head, new THREE.BoxGeometry(0.24, 0.11, 0.23), prodMats.cap, 0, 0.125, -0.005);
+
+    // Lengan kanan (animasi cek panel / pegang serok gula)
+    var armR = new THREE.Group();
+    armR.position.set(-0.23, 0.46, 0);
+    torso.add(armR);
+    addProdPart(armR, new THREE.BoxGeometry(0.095, 0.34, 0.1), prodMats.coat, 0, -0.15, 0.02);
+    addProdPart(armR, new THREE.BoxGeometry(0.08, 0.09, 0.09), prodMats.skin, 0, -0.34, 0.03);
+    if (hasScoop) {
+      addProdPart(armR, new THREE.BoxGeometry(0.035, 0.035, 0.24), prodMats.steelDark, 0, -0.36, 0.12);
+      addProdPart(armR, new THREE.BoxGeometry(0.14, 0.04, 0.16), prodMats.steel, 0, -0.36, 0.28);
+      addProdPart(armR, new THREE.BoxGeometry(0.11, 0.025, 0.12), prodMats.sugar, 0, -0.335, 0.28);
+    }
+
+    // Lengan kiri
+    var armL = new THREE.Group();
+    armL.position.set(0.23, 0.46, 0);
+    torso.add(armL);
+    addProdPart(armL, new THREE.BoxGeometry(0.095, 0.34, 0.1), prodMats.coat, 0, -0.15, 0.02);
+    addProdPart(armL, new THREE.BoxGeometry(0.08, 0.09, 0.09), prodMats.skin, 0, -0.34, 0.03);
+
+    return { group: g, torso: torso, head: head, armR: armR, armL: armL };
+  }
+
+  function rebuildProdRoom(b, minX, maxX, minZ, maxZ) {
+    prodGroup.visible = showProd;
+    if (!showProd) return;
+    var rMinX = Math.round(minX * 2.5) / 2.5;
+    var rMinZ = Math.round(minZ * 2.5) / 2.5;
+    var rMaxZ = Math.round(maxZ * 2.5) / 2.5;
+    var bMaxZ = Math.round(b.maxZ * 10) / 10;
+    var key = [rMinX, rMinZ, rMaxZ, bMaxZ, showEnv ? 1 : 0].join(',');
+    if (key === prodBoundsKey) return;
+    prodBoundsKey = key;
+    clearProdGroup();
+
+    var partX = rMinX;
+    var prodMinX = partX - PROD_W;
+    var prodCX = (prodMinX + partX) / 2;
+    var wallH = 4.4;
+    var dadoH = 1.1;
+    var wallT = 0.14;
+    var sideEndZ = Math.min(rMaxZ - 1.2, Math.max(bMaxZ + 1.0, rMinZ + 4.2));
+    var sideLen = Math.max(4.0, sideEndZ - rMinZ);
+    var sideCZ = rMinZ + sideLen / 2;
+    prodBounds = { minX: prodMinX, maxX: partX, minZ: rMinZ, maxZ: sideEndZ, cx: prodCX, cz: sideCZ };
+
+    // 1. Lantai epoxy ruang produksi
+    if (prodFloorTex && prodFloorTex.repeat && prodFloorTex.repeat.set) {
+      prodFloorTex.repeat.set(PROD_W / 1.8, sideLen / 1.8);
+    }
+    var pFloor = new THREE.Mesh(new THREE.PlaneGeometry(PROD_W, sideLen), prodMats.floor);
+    pFloor.rotation.x = -Math.PI / 2;
+    pFloor.position.set(prodCX, 0.002, sideCZ);
+    pFloor.receiveShadow = true;
+    prodGroup.add(pFloor);
+
+    // 2. Dinding belakang & kiri ruang produksi
+    addProdPart(prodGroup, new THREE.BoxGeometry(PROD_W + wallT, wallH, wallT), envMats.wallUpper, prodCX, wallH / 2, rMinZ - wallT / 2);
+    addProdPart(prodGroup, new THREE.BoxGeometry(PROD_W + wallT, dadoH, wallT + 0.015), envMats.wallDado, prodCX, dadoH / 2, rMinZ - wallT / 2 + 0.008);
+    addProdPart(prodGroup, new THREE.BoxGeometry(PROD_W + wallT, 0.075, wallT + 0.025), envMats.safetyYellow, prodCX, dadoH + 0.038, rMinZ - wallT / 2 + 0.012);
+
+    var outerLX = prodMinX - wallT / 2;
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT, wallH, sideLen), envMats.wallUpper, outerLX, wallH / 2, sideCZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT + 0.015, dadoH, sideLen), envMats.wallDado, outerLX + 0.008, dadoH / 2, sideCZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT + 0.025, 0.075, sideLen), envMats.safetyYellow, outerLX + 0.012, dadoH + 0.038, sideCZ);
+
+    // 3. Sekat partisi kaca + pintu penghubung ke gudang di x = partX
+    var doorCZ = Math.min(sideEndZ - 1.0, rMinZ + sideLen * 0.66);
+    var doorW = 1.45;
+    var seg1Start = rMinZ, seg1End = Math.max(rMinZ + 0.8, doorCZ - doorW / 2);
+    var seg1Len = seg1End - seg1Start;
+    var seg1CZ = (seg1Start + seg1End) / 2;
+    var seg2Start = Math.min(sideEndZ, doorCZ + doorW / 2), seg2End = sideEndZ;
+    var seg2Len = Math.max(0, seg2End - seg2Start);
+    var seg2CZ = (seg2Start + seg2End) / 2;
+
+    // Panel sekat kaca belakang-tengah
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT, dadoH, seg1Len), envMats.wallDado, partX, dadoH / 2, seg1CZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT + 0.02, 0.06, seg1Len), envMats.safetyYellow, partX, dadoH + 0.03, seg1CZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(0.03, 1.85, seg1Len - 0.1), prodMats.glass, partX, dadoH + 0.96, seg1CZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT, wallH - 2.95, seg1Len), envMats.wallUpper, partX, 2.95 + (wallH - 2.95) / 2, seg1CZ);
+    // Rangka jendela vertikal
+    addProdPart(prodGroup, new THREE.BoxGeometry(0.08, 1.9, 0.06), prodMats.steelDark, partX, dadoH + 0.96, seg1CZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(0.09, 0.07, seg1Len), prodMats.steelDark, partX, 2.95, seg1CZ);
+
+    // Panel depan pendek
+    if (seg2Len > 0.15) {
+      addProdPart(prodGroup, new THREE.BoxGeometry(wallT, dadoH, seg2Len), envMats.wallDado, partX, dadoH / 2, seg2CZ);
+      addProdPart(prodGroup, new THREE.BoxGeometry(wallT + 0.02, 0.06, seg2Len), envMats.safetyYellow, partX, dadoH + 0.03, seg2CZ);
+      addProdPart(prodGroup, new THREE.BoxGeometry(0.03, 1.85, seg2Len - 0.06), prodMats.glass, partX, dadoH + 0.96, seg2CZ);
+      addProdPart(prodGroup, new THREE.BoxGeometry(wallT, wallH - 2.95, seg2Len), envMats.wallUpper, partX, 2.95 + (wallH - 2.95) / 2, seg2CZ);
+    }
+
+    // Kusen pintu penghubung + daun pintu kaca berengsel + papan RUANG PRODUKSI
+    var doorH = 2.4;
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT, wallH - doorH, doorW), envMats.wallUpper, partX, doorH + (wallH - doorH) / 2, doorCZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT + 0.04, doorH, 0.08), prodMats.steelDark, partX, doorH / 2, seg1End);
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT + 0.04, doorH, 0.08), prodMats.steelDark, partX, doorH / 2, seg2Start);
+    addProdPart(prodGroup, new THREE.BoxGeometry(wallT + 0.04, 0.09, doorW + 0.12), prodMats.steelDark, partX, doorH + 0.04, doorCZ);
+    // Daun pintu engsel di seg2Start (mengayun ke sudut depan-kanan ruang produksi)
+    var pDoorPivot = new THREE.Group();
+    pDoorPivot.position.set(partX, 0, seg2Start - 0.04);
+    pDoorPivot.rotation.y = prodDoorProg * Math.PI * 0.48;
+    prodGroup.add(pDoorPivot);
+    prodDoorRef.pivot = pDoorPivot;
+    var leafW = Math.max(0.8, doorW - 0.09);
+    var leafCZ = -leafW / 2;
+    function addProdDoorPart(geo, mat, x, y, z) {
+      var pm = addProdPart(pDoorPivot, geo, mat, x, y, z);
+      pm.userData.doorType = 'prod';
+      prodDoorRef.hitMeshes.push(pm);
+      return pm;
+    }
+    // Panel bawah solid + garis kuning + kusen daun pintu
+    addProdDoorPart(new THREE.BoxGeometry(0.055, 1.02, leafW), envMats.wallDado, 0, 0.51, leafCZ);
+    addProdDoorPart(new THREE.BoxGeometry(0.068, 0.06, leafW), envMats.safetyYellow, 0, 1.05, leafCZ);
+    addProdDoorPart(new THREE.BoxGeometry(0.06, 1.24, 0.08), prodMats.steelDark, 0, 1.70, -0.04);
+    addProdDoorPart(new THREE.BoxGeometry(0.06, 1.24, 0.08), prodMats.steelDark, 0, 1.70, -leafW + 0.04);
+    addProdDoorPart(new THREE.BoxGeometry(0.06, 0.09, leafW), prodMats.steelDark, 0, 2.31, leafCZ);
+    // Kaca bening bagian atas pintu
+    addProdDoorPart(new THREE.BoxGeometry(0.025, 1.18, Math.max(0.3, leafW - 0.16)), prodMats.glass, 0, 1.67, leafCZ);
+    // Gagang pintu stainless di sisi gudang & produksi
+    addProdDoorPart(new THREE.BoxGeometry(0.035, 0.36, 0.035), prodMats.steel, 0.06, 1.08, -leafW + 0.16);
+    addProdDoorPart(new THREE.BoxGeometry(0.035, 0.36, 0.035), prodMats.steel, -0.06, 1.08, -leafW + 0.16);
+
+    var partSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.35, 0.24),
+      getSignMat('RUANG PRODUKSI', '#203d61', '#f6f6f2', 320, 64, 30, false)
+    );
+    partSign.rotation.y = Math.PI / 2;
+    partSign.position.set(partX + wallT / 2 + 0.03, doorH + 0.34, doorCZ);
+    prodGroup.add(partSign);
+
+    // Kolom sudut & rangka atap + lampu LED ruang produksi
+    addProdPart(prodGroup, new THREE.BoxGeometry(0.22, wallH, 0.22), envMats.steelCol, prodMinX + 0.06, wallH / 2, rMinZ + 0.06);
+    addProdPart(prodGroup, new THREE.BoxGeometry(0.26, 0.52, 0.26), envMats.safetyYellow, prodMinX + 0.06, 0.26, rMinZ + 0.06);
+    addProdPart(prodGroup, new THREE.BoxGeometry(0.22, wallH, 0.22), envMats.steelCol, prodMinX + 0.06, wallH / 2, sideEndZ);
+    addProdPart(prodGroup, new THREE.BoxGeometry(0.26, 0.52, 0.26), envMats.safetyYellow, prodMinX + 0.06, 0.26, sideEndZ);
+
+    var pTrussCount = Math.max(2, Math.floor(sideLen / 2.6) + 1);
+    for (var ti = 0; ti < pTrussCount; ti++) {
+      var tz = rMinZ + 0.35 + ((sideLen - 0.7) * ti) / Math.max(1, pTrussCount - 1);
+      addProdPart(prodGroup, new THREE.BoxGeometry(PROD_W, 0.14, 0.12), envMats.truss, prodCX, wallH - 0.08, tz);
+      addProdPart(prodGroup, new THREE.BoxGeometry(1.05, 0.055, 0.24), envMats.ledHousing, prodCX, wallH - 0.20, tz);
+      addProdPart(prodGroup, new THREE.BoxGeometry(0.95, 0.015, 0.18), envMats.ledGlow, prodCX, wallH - 0.23, tz);
+    }
+
+    // 4. OVEN BESAR (Oven Pengering Gula) di kiri belakang
+    var ovenX = prodMinX + 1.48;
+    var ovenZ = rMinZ + 1.05;
+    var ovenGroup = new THREE.Group();
+    ovenGroup.position.set(ovenX, 0, ovenZ);
+    prodGroup.add(ovenGroup);
+
+    // Dudukan / plinth + bodi utama stainless besar
+    addProdPart(ovenGroup, new THREE.BoxGeometry(2.14, 0.14, 1.38), prodMats.steelDark, 0, 0.07, 0);
+    addProdPart(ovenGroup, new THREE.BoxGeometry(2.08, 2.38, 1.32), prodMats.steel, 0, 1.33, 0);
+    // Lis atas & panel header
+    addProdPart(ovenGroup, new THREE.BoxGeometry(2.16, 0.18, 1.4), prodMats.steelDark, 0, 2.54, 0);
+    // Pintu ganda depan
+    [-0.45, 0.45].forEach(function (dx) {
+      addProdPart(ovenGroup, new THREE.BoxGeometry(0.84, 2.02, 0.06), prodMats.steel, dx, 1.24, 0.68);
+      addProdPart(ovenGroup, new THREE.BoxGeometry(0.88, 0.04, 0.07), prodMats.steelDark, dx, 2.25, 0.68);
+      addProdPart(ovenGroup, new THREE.BoxGeometry(0.88, 0.04, 0.07), prodMats.steelDark, dx, 0.23, 0.68);
+    });
+    // Gagang pintu vertikal
+    addProdPart(ovenGroup, new THREE.BoxGeometry(0.04, 0.62, 0.08), prodMats.steelDark, -0.09, 1.22, 0.74);
+    addProdPart(ovenGroup, new THREE.BoxGeometry(0.04, 0.62, 0.08), prodMats.steelDark, 0.09, 1.22, 0.74);
+    // Jendela kaca oven hangat menyala
+    [-0.45, 0.45].forEach(function (dx) {
+      addProdPart(ovenGroup, new THREE.BoxGeometry(0.46, 0.68, 0.025), prodMats.steelDark, dx, 1.48, 0.705);
+      addProdPart(ovenGroup, new THREE.BoxGeometry(0.38, 0.58, 0.02), prodMats.ovenGlow, dx, 1.48, 0.718);
+      // Garis rak loyang di dalam kaca
+      for (var ry = -0.18; ry <= 0.18; ry += 0.12) {
+        addProdPart(ovenGroup, new THREE.BoxGeometry(0.36, 0.018, 0.024), prodMats.steelDark, dx, 1.48 + ry, 0.722);
+      }
+    });
+    prodAnimRefs.ovenGlowMat = prodMats.ovenGlow;
+    // Panel kontrol digital di sisi kanan oven
+    addProdPart(ovenGroup, new THREE.BoxGeometry(0.32, 0.62, 0.18), prodMats.steelDark, 1.18, 1.56, 0.52);
+    var pScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.52), prodMats.ovenPanel);
+    pScreen.position.set(1.18, 1.56, 0.615);
+    ovenGroup.add(pScreen);
+    // Cerobong asap / duct exhaust ke atap
+    addProdPart(ovenGroup, new THREE.CylinderGeometry(0.20, 0.20, 1.85, 14), prodMats.steel, -0.35, 3.52, -0.12);
+    addProdPart(ovenGroup, new THREE.CylinderGeometry(0.27, 0.27, 0.08, 14), prodMats.steelDark, -0.35, 2.66, -0.12);
+    // Papan label OVEN
+    var ovenSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.15, 0.21),
+      getSignMat('OVEN PENGERING', '#2b343c', '#f5c03b', 256, 56, 26, false)
+    );
+    ovenSign.position.set(0, 2.54, 0.71);
+    ovenGroup.add(ovenSign);
+
+    // 5. MESIN AYAK KOTAK SETINGGI MEJA (Table-Height Box Sifter) di kanan-belakang ruang produksi
+    var siftX = partX - 1.38;
+    var siftZ = rMinZ + 1.28;
+    var siftGroup = new THREE.Group();
+    siftGroup.position.set(siftX, 0, siftZ);
+    prodGroup.add(siftGroup);
+
+    // Rangka meja baja biru (tinggi kaki 0.66m -> permukaan atas kotak ayak ~0.88m setinggi meja)
+    [[-0.72, -0.46], [0.72, -0.46], [-0.72, 0.46], [0.72, 0.46]].forEach(function (fc) {
+      addProdPart(siftGroup, new THREE.BoxGeometry(0.08, 0.66, 0.08), prodMats.machineBlue, fc[0], 0.33, fc[1]);
+      addProdPart(siftGroup, new THREE.BoxGeometry(0.13, 0.06, 0.13), envMats.safetyYellow, fc[0], 0.03, fc[1]);
+      // Karet/pegas peredam getar di bawah bak kotak
+      addProdPart(siftGroup, new THREE.CylinderGeometry(0.045, 0.05, 0.06, 10), prodMats.steelDark, fc[0], 0.69, fc[1]);
+    });
+    // Palang penguat bawah
+    addProdPart(siftGroup, new THREE.BoxGeometry(1.48, 0.06, 0.06), prodMats.machineBlue, 0, 0.24, -0.46);
+    addProdPart(siftGroup, new THREE.BoxGeometry(1.48, 0.06, 0.06), prodMats.machineBlue, 0, 0.24, 0.46);
+    addProdPart(siftGroup, new THREE.BoxGeometry(0.06, 0.06, 0.96), prodMats.machineBlue, -0.72, 0.24, 0);
+    addProdPart(siftGroup, new THREE.BoxGeometry(0.06, 0.06, 0.96), prodMats.machineBlue, 0.72, 0.24, 0);
+    // Motor penggetar + pelindung sabuk oranye di sisi kanan rangka
+    addProdPart(siftGroup, new THREE.CylinderGeometry(0.13, 0.13, 0.28, 12), prodMats.steelDark, 0.64, 0.48, 0, 0, 0, Math.PI / 2);
+    addProdPart(siftGroup, new THREE.BoxGeometry(0.14, 0.34, 0.24), prodMats.safetyOrange, 0.80, 0.56, 0);
+
+    // Bak ayakan kotak stainless yang bergetar halus (top rim y = 0.88m setinggi meja)
+    var deckGroup = new THREE.Group();
+    deckGroup.position.set(0, 0.70, 0);
+    siftGroup.add(deckGroup);
+    // Dinding keliling kotak ayak (terbuka di atas agar saringan terlihat jelas)
+    addProdPart(deckGroup, new THREE.BoxGeometry(1.56, 0.18, 0.06), prodMats.steel, 0, 0.09, -0.50);
+    addProdPart(deckGroup, new THREE.BoxGeometry(1.56, 0.18, 0.06), prodMats.steel, 0, 0.09, 0.50);
+    addProdPart(deckGroup, new THREE.BoxGeometry(0.06, 0.18, 1.06), prodMats.steel, -0.75, 0.09, 0);
+    addProdPart(deckGroup, new THREE.BoxGeometry(0.06, 0.18, 1.06), prodMats.steel, 0.75, 0.09, 0);
+    // Pelat kawat ayakan (mesh) & sekat tengah + gula halus di atas saringan
+    addProdPart(deckGroup, new THREE.BoxGeometry(1.44, 0.025, 0.94), prodMats.steelDark, 0, 0.04, 0);
+    addProdPart(deckGroup, new THREE.BoxGeometry(0.035, 0.06, 0.94), prodMats.steel, -0.02, 0.08, 0);
+    addProdPart(deckGroup, new THREE.BoxGeometry(0.72, 0.025, 0.78), prodMats.sugar, -0.32, 0.062, -0.02);
+    addProdPart(deckGroup, new THREE.BoxGeometry(0.46, 0.018, 0.56), prodMats.sugar, 0.34, 0.056, 0.08);
+    // Corong keluar (chute) miring ke depan
+    addProdPart(deckGroup, new THREE.BoxGeometry(0.38, 0.07, 0.34), prodMats.steel, -0.05, 0.02, 0.64, 0.26, 0, 0);
+    prodAnimRefs.sifterDeck = deckGroup;
+    prodAnimRefs.sifterBaseX = 0;
+    prodAnimRefs.sifterBaseZ = 0;
+
+    // 2 karung hasil gula di depan corong mesin ayak
+    addProdPart(siftGroup, new THREE.CylinderGeometry(0.22, 0.21, 0.46, 12), prodMats.sack, -0.05, 0.23, 0.80);
+    addProdPart(siftGroup, new THREE.CylinderGeometry(0.20, 0.20, 0.03, 12), prodMats.sugar, -0.05, 0.46, 0.80);
+    addProdPart(siftGroup, new THREE.CylinderGeometry(0.19, 0.18, 0.42, 12), prodMats.sack, 0.44, 0.21, 0.72);
+    addProdPart(siftGroup, new THREE.CylinderGeometry(0.17, 0.17, 0.03, 12), prodMats.sugar, 0.44, 0.42, 0.72);
+
+    // Papan label MESIN AYAK pada tiang belakang rendah
+    addProdPart(siftGroup, new THREE.BoxGeometry(0.04, 0.46, 0.04), prodMats.steelDark, 0, 1.00, -0.51);
+    var siftSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.92, 0.18),
+      getSignMat('MESIN AYAK', '#203d61', '#f6f6f2', 256, 56, 28, false)
+    );
+    siftSign.position.set(0, 1.24, -0.49);
+    siftGroup.add(siftSign);
+
+    // 6. Marka lantai keselamatan kuning & tulisan AREA PRODUKSI (meja tengah dihilangkan)
+    function addProdStripe(w, d, x, z) {
+      var sm = new THREE.Mesh(new THREE.PlaneGeometry(w, d), envMats.safetyYellowFlat);
+      sm.rotation.x = -Math.PI / 2;
+      sm.position.set(x, 0.006, z);
+      prodGroup.add(sm);
+    }
+    var oz0 = ovenZ - 0.82, oz1 = ovenZ + 0.92, ox0 = ovenX - 1.24, ox1 = ovenX + 1.44;
+    addProdStripe(ox1 - ox0, 0.05, (ox0 + ox1) / 2, oz1);
+    addProdStripe(0.05, oz1 - oz0, ox0, (oz0 + oz1) / 2);
+    addProdStripe(0.05, oz1 - oz0, ox1, (oz0 + oz1) / 2);
+    var sz0 = siftZ - 0.68, sz1 = siftZ + 1.06, sx0 = siftX - 0.92, sx1 = siftX + 0.98;
+    addProdStripe(sx1 - sx0, 0.05, (sx0 + sx1) / 2, sz1);
+    addProdStripe(0.05, sz1 - sz0, sx0, (sz0 + sz1) / 2);
+    addProdStripe(0.05, sz1 - sz0, sx1, (sz0 + sz1) / 2);
+
+    var prodDecal = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.55, 0.28),
+      getSignMat('AREA PRODUKSI', '', 'rgba(240, 200, 48, 0.85)', 512, 108, 56, true)
+    );
+    prodDecal.rotation.x = -Math.PI / 2;
+    prodDecal.position.set(prodCX, 0.007, sideEndZ - 0.35);
+    prodGroup.add(prodDecal);
+
+    // 7. 2 Pekerja produksi (1 operator oven, 1 operator mesin ayak kotak)
+    var pw1 = buildProductionWorker(false);
+    pw1.group.position.set(ovenX + 0.92, 0, ovenZ + 1.22);
+    pw1.group.rotation.y = Math.PI + 0.18;
+    prodGroup.add(pw1.group);
+    prodAnimRefs.workers.push({ rig: pw1, role: 'oven', phase: 0.0 });
+
+    var pw2 = buildProductionWorker(true);
+    pw2.group.position.set(siftX - 0.42, 0, siftZ + 1.04);
+    pw2.group.rotation.y = Math.PI - 0.22;
+    prodGroup.add(pw2.group);
+    prodAnimRefs.workers.push({ rig: pw2, role: 'sifter', phase: 1.9 });
+  }
+
+  function updateProd(dt) {
+    if (!showProd || reduce) return false;
+    prodTime += dt;
+    var active = false;
+    // Getaran halus mesin ayak
+    if (prodAnimRefs.sifterDeck) {
+      prodAnimRefs.sifterDeck.position.x = prodAnimRefs.sifterBaseX + Math.sin(prodTime * 42) * 0.007;
+      prodAnimRefs.sifterDeck.position.z = prodAnimRefs.sifterBaseZ + Math.cos(prodTime * 36) * 0.006;
+      active = true;
+    }
+    // Pendar hangat oven pengering
+    if (prodAnimRefs.ovenGlowMat) {
+      prodAnimRefs.ovenGlowMat.opacity = 0.78 + Math.sin(prodTime * 2.1) * 0.1;
+      active = true;
+    }
+    // Gerakan kerja tenang 2 pekerja produksi
+    for (var i = 0; i < prodAnimRefs.workers.length; i++) {
+      var w = prodAnimRefs.workers[i];
+      var t = prodTime + w.phase;
+      var rig = w.rig;
+      if (w.role === 'oven') {
+        rig.torso.rotation.x = 0.06 + Math.sin(t * 1.4) * 0.04;
+        rig.head.rotation.y = Math.sin(t * 0.9) * 0.24;
+        rig.armR.rotation.x = -0.82 + Math.sin(t * 1.6) * 0.18;
+        rig.armL.rotation.x = -0.22 + Math.cos(t * 1.1) * 0.05;
+      } else {
+        rig.torso.rotation.x = 0.09 + Math.sin(t * 1.8) * 0.05;
+        rig.head.rotation.y = Math.sin(t * 1.1) * 0.18;
+        rig.armR.rotation.x = -0.78 + Math.sin(t * 2.1) * 0.16;
+        rig.armL.rotation.x = -0.45 + Math.cos(t * 1.7) * 0.12;
+      }
+      active = true;
+    }
+    return active;
+  }
+
+  function updateDoors(dt) {
+    var moving = false;
+    var dockTarget = dockDoorOpen ? 1 : 0;
+    if (Math.abs(dockDoorProg - dockTarget) > 0.002) {
+      if (reduce) {
+        dockDoorProg = dockTarget;
+      } else {
+        var dStep = dt * 2.4;
+        dockDoorProg = dockDoorProg < dockTarget ? Math.min(dockTarget, dockDoorProg + dStep) : Math.max(dockTarget, dockDoorProg - dStep);
+      }
+      if (dockDoorRef.mesh) {
+        var dsY = Math.max(0.06, 1 - dockDoorProg);
+        dockDoorRef.mesh.scale.y = dsY;
+        dockDoorRef.mesh.position.y = dockDoorRef.doorH - (dockDoorRef.doorH * dsY) / 2;
+      }
+      shadowDirty = showShadows;
+      moving = true;
+    }
+    var prodTarget = prodDoorOpen ? 1 : 0;
+    if (Math.abs(prodDoorProg - prodTarget) > 0.002) {
+      if (reduce) {
+        prodDoorProg = prodTarget;
+      } else {
+        var pStep = dt * 2.6;
+        prodDoorProg = prodDoorProg < prodTarget ? Math.min(prodTarget, prodDoorProg + pStep) : Math.max(prodTarget, prodDoorProg - pStep);
+      }
+      if (prodDoorRef.pivot) {
+        prodDoorRef.pivot.rotation.y = prodDoorProg * Math.PI * 0.48;
+      }
+      shadowDirty = showShadows;
+      moving = true;
+    }
+    return moving;
+  }
 
   // Pallet
   var woodMat = new THREE.MeshStandardMaterial({ color: 0xb08a55, roughness: 0.9 });
@@ -304,11 +1242,17 @@ button:disabled:hover{filter:none}
     var b = getLayoutBounds();
     var minX = b.minX - 1.4, maxX = b.maxX + 1.4;
     var minZ = b.minZ - 1.4, maxZ = b.maxZ + 1.4;
+    if (showEnv) {
+      minX = Math.min(b.minX - 2.4, -3.6);
+      maxX = Math.max(b.maxX + 2.4, 3.6);
+      minZ = Math.min(b.minZ - 1.8, -2.3);
+      maxZ = Math.max(b.maxZ + 2.4, 3.4);
+    }
     if (typeof showAdmin !== 'undefined' && showAdmin && typeof adminGoal !== 'undefined' && adminGoal) {
-      minX = Math.min(minX, adminGoal.x - 1.5);
-      maxX = Math.max(maxX, adminGoal.x + 1.5);
+      minX = Math.min(minX, adminGoal.x - (showEnv ? 1.8 : 1.5));
+      maxX = Math.max(maxX, adminGoal.x + (showEnv ? 1.8 : 1.5));
       minZ = Math.min(minZ, adminGoal.z - 1.1);
-      maxZ = Math.max(maxZ, adminGoal.z + 1.1);
+      maxZ = Math.max(maxZ, adminGoal.z + (showEnv ? 1.3 : 1.1));
     }
     var fw = Math.max(4, maxX - minX);
     var fd = Math.max(4, maxZ - minZ);
@@ -319,23 +1263,41 @@ button:disabled:hover{filter:none}
       floor.geometry = new THREE.PlaneGeometry(fw, fd);
       floorW = fw; floorD = fd;
     }
+    if (cementTex && cementTex.repeat && cementTex.repeat.set) {
+      cementTex.repeat.set(fw / 2.2, fd / 2.2);
+    }
     floor.position.set(fcx, 0, fcz);
+    rebuildWarehouseEnv(b, minX, maxX, minZ, maxZ);
+    rebuildProdRoom(b, minX, maxX, minZ, maxZ);
 
-    sun.target.position.set(fcx, 0, fcz);
-    sun.position.set(fcx + 6, 12, fcz + 5);
-    var half = Math.max(3, Math.max(fw, fd) * 0.62 + 0.8);
+    var sMinX = showProd ? prodBounds.minX : minX;
+    var sMaxX = showEnv ? maxX + 5.2 : maxX;
+    var sCX = (sMinX + sMaxX) / 2;
+    var sSpanW = sMaxX - sMinX;
+    sun.target.position.set(sCX, 0, fcz);
+    sun.position.set(sCX + 6, 12, fcz + 5);
+    var half = Math.max(3, Math.max(sSpanW, fd) * 0.60 + 0.8);
     sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
     sc.updateProjectionMatrix();
 
     var maxSpan = Math.max(b.spanX, b.spanZ);
-    controls.maxDistance = Math.max(14, Math.max(fw, fd) * 3.0);
+    controls.maxDistance = Math.max(22, Math.max(sSpanW, fd) * 2.6);
 
     if (frameCamera) {
       var f = Math.max(1, maxSpan / 1.2);
-      camGoal = {
-        target: new THREE.Vector3(b.cx, 0.65, b.cz + 0.25 * f),
-        pos: new THREE.Vector3(b.cx + 2.8 * f, 2.35 * f, b.cz + 4.3 * f)
-      };
+      if (showProd) {
+        var viewCX = (prodBounds.minX + sMaxX) / 2;
+        camGoal = {
+          target: new THREE.Vector3(viewCX - 0.3, 0.9, b.cz - 0.1),
+          pos: new THREE.Vector3(viewCX + 2.2, 4.9 * Math.min(1.4, f), b.cz + 12.6 * Math.min(1.3, f))
+        };
+      } else {
+        var gCX = showEnv ? b.cx + 1.6 : b.cx;
+        camGoal = {
+          target: new THREE.Vector3(gCX, 0.75, b.cz + 0.2 * f),
+          pos: new THREE.Vector3(gCX + 3.2 * f, 3.0 * f, b.cz + (showEnv ? 6.8 : 4.3) * f)
+        };
+      }
     }
     requestRender(true);
   }
@@ -575,21 +1537,35 @@ button:disabled:hover{filter:none}
       new THREE.BoxGeometry(sz.bd - G, BH - G, sz.bw - G)
     ];
   });
-  var shadeHexes = [0xd0a874, 0xc79d66, 0xbf935c];
+  // 3 jenis koli x 3 variasi gradasi (tanpa instanceColor agar tidak hitam di r128)
+  // GB: cokelat kardus hangat, GK: hijau sage lembut, BK: biru abu lembut (kontras jelas dgn teks #26231f)
+  var KOLI_SHADE_BASE = { GB: 0, GK: 3, BK: 6 };
+  var shadeHexes = [
+    0xd0a874, 0xc79d66, 0xbf935c,
+    0x9ec49f, 0x92ba93, 0x86af87,
+    0x96b8d4, 0x89adc9, 0x7da2bf
+  ];
+  var NUM_SHADES = shadeHexes.length;
   var shadeMats = shadeHexes.map(function (c) {
     return new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 });
   });
-  var edgeMat = new THREE.LineBasicMaterial({ color: 0x4a3720, transparent: true, opacity: 0.5 });
+  var edgeMat = new THREE.LineBasicMaterial({ color: 0x3b352e, transparent: true, opacity: 0.48 });
+
+  function makeEmptyInstGrid(fillVal) {
+    var g = [[], []];
+    for (var sz = 0; sz < 2; sz++) {
+      for (var oi = 0; oi < 2; oi++) {
+        var arr = [];
+        for (var s = 0; s < NUM_SHADES; s++) arr.push(fillVal === 'arr' ? [] : null);
+        g[sz].push(arr);
+      }
+    }
+    return g;
+  }
 
   var instCap = 256;
-  var instGrid = [
-    [[null, null, null], [null, null, null]],
-    [[null, null, null], [null, null, null]]
-  ];
-  var boxBuckets = [
-    [[[], [], []], [[], [], []]],
-    [[[], [], []], [[], [], []]]
-  ];
+  var instGrid = makeEmptyInstGrid('null');
+  var boxBuckets = makeEmptyInstGrid('arr');
   var _mat4 = new THREE.Matrix4();
 
   var edgeCap = 512;
@@ -606,7 +1582,7 @@ button:disabled:hover{filter:none}
     for (var sz = 0; sz < 2; sz++) {
       for (var oi = 0; oi < 2; oi++) {
         var geo = geoPairs[sz][oi];
-        for (var s = 0; s < 3; s++) {
+        for (var s = 0; s < NUM_SHADES; s++) {
           var prev = instGrid[sz][oi][s];
           if (prev) { scene.remove(prev); if (prev.dispose) prev.dispose(); }
           var im = new THREE.InstancedMesh(geo, shadeMats[s], instCap);
@@ -625,6 +1601,7 @@ button:disabled:hover{filter:none}
   }
 
   var heldBox = null;
+  var heldBoxBody = null;
   createInstancedBuckets();
 
   // Karakter pekerja gudang (low-poly artikulasi ~1,72 m, hemat draw call)
@@ -703,7 +1680,8 @@ button:disabled:hover{filter:none}
   });
   heldBox = new THREE.Group();
   heldBox.position.set(0, -0.49, 0.145);
-  heldBox.add(makeWorkerPart(new THREE.BoxGeometry(0.55 - G, BH - G, 0.275 - G), shadeMats[0], 0, 0, 0));
+  heldBoxBody = makeWorkerPart(new THREE.BoxGeometry(0.55 - G, BH - G, 0.275 - G), shadeMats[0], 0, 0, 0);
+  heldBox.add(heldBoxBody);
   heldBox.add(makeWorkerPart(new THREE.BoxGeometry(0.55 - G + 0.002, 0.012, 0.045), workerMats.tape, 0, (BH - G) / 2 - 0.001, 0));
   heldBox.scale.set(BW / 0.55, 1, BD / 0.275);
   heldBox.visible = false;
@@ -734,7 +1712,7 @@ button:disabled:hover{filter:none}
   var debrisGroup = new THREE.Group();
   scene.add(debrisGroup);
   var debrisGeo = new THREE.BoxGeometry(0.09, 0.045, 0.12);
-  var debrisMats = [woodMat, shadeMats[0], shadeMats[2]];
+  var debrisMats = [woodMat, shadeMats[0], shadeMats[4], shadeMats[7]];
   var debrisPool = [];
   for (var dIdx = 0; dIdx < 36; dIdx++) {
     var dm = new THREE.Mesh(debrisGeo, debrisMats[dIdx % debrisMats.length]);
@@ -1213,15 +2191,17 @@ button:disabled:hover{filter:none}
     requestRender(showShadows);
   }
 
-  function triggerWorkerPlace(pl, tx, ty, tz) {
+  function triggerWorkerPlace(pl, tx, ty, tz, shadeIdx) {
     if (!showWorker || reduce) return;
     workerBesideAdmin = false;
     workerGoToAdminAfterAnim = false;
+    var sIdx = typeof shadeIdx === 'number' && shadeMats[shadeIdx] ? shadeIdx : 0;
     // Biarkan siklus animasi yang sedang berjalan selesai tenang (tidak gedek-gedek saat tambah banyak box)
     if (workerAnimTimer > 0) {
-      workerPending = { pl: pl, tx: tx, ty: ty, tz: tz };
+      workerPending = { pl: pl, tx: tx, ty: ty, tz: tz, shade: sIdx };
       return;
     }
+    if (heldBoxBody) heldBoxBody.material = shadeMats[sIdx];
     workerFaceX = tx;
     workerFaceZ = tz;
     workerTargetY = ty;
@@ -1425,6 +2405,7 @@ button:disabled:hover{filter:none}
           var nxt = workerPending;
           workerPending = null;
           if (pallets.indexOf(nxt.pl) === selectedPal) {
+            if (heldBoxBody && typeof nxt.shade === 'number' && shadeMats[nxt.shade]) heldBoxBody.material = shadeMats[nxt.shade];
             workerFaceX = nxt.tx;
             workerFaceZ = nxt.tz;
             workerTargetY = nxt.ty;
@@ -1888,7 +2869,7 @@ button:disabled:hover{filter:none}
     box.pageIdx = labelPages.indexOf(page);
     box.pageSlot = slot;
     page.boxes.push(box);
-    drawAtlasCell(page, slot, 'Koli ' + box.koli);
+    drawAtlasCell(page, slot, (box.koliType || 'GB') + ' #' + box.koli);
     writeBoxLabelQuads(page, slot, box);
     page.geo.setDrawRange(0, page.count * IDXS_PER_BOX);
   }
@@ -1901,10 +2882,7 @@ button:disabled:hover{filter:none}
       createInstancedBuckets();
     }
     ensureEdgeCap(Math.max(1, total));
-    boxBuckets = [
-      [[[], [], []], [[], [], []]],
-      [[[], [], []], [[], [], []]]
-    ];
+    boxBuckets = makeEmptyInstGrid('arr');
     clearLabelPages();
 
     for (var i = 0; i < total; i++) {
@@ -1932,7 +2910,7 @@ button:disabled:hover{filter:none}
 
     for (var szi = 0; szi < 2; szi++) {
       for (var oIdx = 0; oIdx < 2; oIdx++) {
-        for (var sIdx = 0; sIdx < 3; sIdx++) {
+        for (var sIdx = 0; sIdx < NUM_SHADES; sIdx++) {
           var im = instGrid[szi][oIdx][sIdx];
           im.count = boxBuckets[szi][oIdx][sIdx].length;
           im.instanceMatrix.needsUpdate = true;
@@ -2074,7 +3052,8 @@ button:disabled:hover{filter:none}
     var layer = Math.floor(pl.n / ps.perLayer);
     var slot = (layer % 2 === 0 ? ps.m.odd : ps.m.even)[pl.n % ps.perLayer];
     var x = slot[0], z = slot[1], o = slot[2];
-    var shade = (layer + pl.n) % 3;
+    var kt = getSelectedKoliType();
+    var shade = (KOLI_SHADE_BASE[kt] || 0) + ((layer + pl.n) % 3);
     var oi = o === 'h' ? 0 : 1;
     var sz = ps.sz;
     var needGrow = boxBuckets[sz][oi][shade].length + 1 > instCap;
@@ -2091,6 +3070,7 @@ button:disabled:hover{filter:none}
       ty: ty,
       shade: shade,
       koli: nextKoli++,
+      koliType: kt,
       instIdx: 0,
       edgeIdx: history.length,
       pageIdx: -1,
@@ -2123,7 +3103,7 @@ button:disabled:hover{filter:none}
 
     anims.push({ box: box, target: ty, v: 0 });
     if (p === selectedPal) {
-      triggerWorkerPlace(pl, box.x, ty, box.z);
+      triggerWorkerPlace(pl, box.x, ty, box.z, shade);
       if (pl.n >= cap) scheduleWorkerToAdmin();
     }
     requestRender(true);
@@ -2278,6 +3258,91 @@ button:disabled:hover{filter:none}
     updateEnvironment(false);
     requestRender(showShadows);
   };
+  $('chkEnv').onchange = function () {
+    showEnv = this.checked;
+    if (showEnv) {
+      floorMat.map = cementTex;
+      floorMat.color.setHex(0xffffff);
+    } else {
+      floorMat.map = null;
+      floorMat.color.setHex(0x93989c);
+    }
+    floorMat.needsUpdate = true;
+    envBoundsKey = '';
+    prodBoundsKey = '';
+    updateEnvironment(false);
+    requestRender(showShadows);
+  };
+  $('chkProd').onchange = function () {
+    showProd = this.checked;
+    envBoundsKey = '';
+    prodBoundsKey = '';
+    updateEnvironment(true);
+    var want = showProd ? 'semua' : 'gudang';
+    camButtons.forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-view') === want);
+    });
+    requestRender(showShadows);
+  };
+
+  // Tombol cepat tampilan kamera (Gudang / Produksi / Semua)
+  var camButtons = document.querySelectorAll('#camView button');
+  function applyCamView(mode) {
+    var b = getLayoutBounds();
+    var f = Math.max(1, Math.max(b.spanX, b.spanZ) / 1.2);
+    if (mode === 'produksi' && showProd) {
+      camGoal = {
+        target: new THREE.Vector3(prodBounds.cx, 1.05, prodBounds.cz - 0.15),
+        pos: new THREE.Vector3(prodBounds.cx + 1.2, 2.95, prodBounds.maxZ + 4.2)
+      };
+    } else if (mode === 'semua' && showProd) {
+      var endX = Math.max(b.maxX + 2.4, 3.6) + (showEnv ? 5.2 : 0);
+      var viewCX = (prodBounds.minX + endX) / 2;
+      camGoal = {
+        target: new THREE.Vector3(viewCX - 0.3, 0.9, b.cz - 0.1),
+        pos: new THREE.Vector3(viewCX + 2.2, 4.9 * Math.min(1.4, f), b.cz + 12.6 * Math.min(1.3, f))
+      };
+    } else {
+      var gCX = showEnv ? b.cx + 1.6 : b.cx;
+      camGoal = {
+        target: new THREE.Vector3(gCX, 0.75, b.cz + 0.2 * f),
+        pos: new THREE.Vector3(gCX + 3.2 * f, 3.0 * f, b.cz + (showEnv ? 6.8 : 4.3) * f)
+      };
+    }
+    camButtons.forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-view') === mode);
+    });
+    needsRender = true;
+  }
+  camButtons.forEach(function (btn) {
+    btn.onclick = function () { applyCamView(btn.getAttribute('data-view')); };
+  });
+
+  // Tombol buka/tutup pintu area muat & pintu ruang produksi
+  function syncDoorButtons() {
+    var bd = $('btnDockDoor');
+    var bp = $('btnProdDoor');
+    if (bd) {
+      bd.textContent = dockDoorOpen ? 'Muat: Buka' : 'Muat: Tutup';
+      bd.classList.toggle('active', dockDoorOpen);
+    }
+    if (bp) {
+      bp.textContent = prodDoorOpen ? 'Produksi: Buka' : 'Produksi: Tutup';
+      bp.classList.toggle('active', prodDoorOpen);
+    }
+  }
+  function toggleDockDoor() {
+    dockDoorOpen = !dockDoorOpen;
+    syncDoorButtons();
+    needsRender = true;
+  }
+  function toggleProdDoor() {
+    prodDoorOpen = !prodDoorOpen;
+    syncDoorButtons();
+    needsRender = true;
+  }
+  if ($('btnDockDoor')) $('btnDockDoor').onclick = toggleDockDoor;
+  if ($('btnProdDoor')) $('btnProdDoor').onclick = toggleProdDoor;
 
   // Pilihan arah tambah pallet
   var dirButtons = document.querySelectorAll('#palDir button');
@@ -2291,7 +3356,7 @@ button:disabled:hover{filter:none}
   $('remPal').onclick = removePallet;
   $('remAllPal').onclick = removeAllPallets;
 
-  // Klik pallet atau box di area 3D untuk memilih pallet aktif (hemat: InstancedMesh + deck pallet)
+  // Klik pintu / pallet / box di area 3D
   var raycaster = new THREE.Raycaster();
   var pointer = new THREE.Vector2();
   var downPos = null;
@@ -2308,9 +3373,13 @@ button:disabled:hover{filter:none}
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
     var targets = palletPickTargets.slice();
+    if (showEnv && dockDoorRef.mesh) targets.push(dockDoorRef.mesh);
+    if (showProd && prodDoorRef.hitMeshes.length) {
+      for (var di = 0; di < prodDoorRef.hitMeshes.length; di++) targets.push(prodDoorRef.hitMeshes[di]);
+    }
     for (var sz = 0; sz < 2; sz++) {
       for (var oi = 0; oi < 2; oi++) {
-        for (var s = 0; s < 3; s++) {
+        for (var s = 0; s < NUM_SHADES; s++) {
           var im = instGrid[sz][oi][s];
           if (im && im.count > 0) targets.push(im);
         }
@@ -2319,6 +3388,8 @@ button:disabled:hover{filter:none}
     var hits = raycaster.intersectObjects(targets, false);
     if (hits.length) {
       var h = hits[0], idx;
+      if (h.object.userData.doorType === 'dock') { toggleDockDoor(); return; }
+      if (h.object.userData.doorType === 'prod') { toggleProdDoor(); return; }
       if (typeof h.object.userData.sizeIdx === 'number' && typeof h.instanceId === 'number') {
         var bList = boxBuckets[h.object.userData.sizeIdx][h.object.userData.orientIdx][h.object.userData.shadeIdx];
         if (bList && bList[h.instanceId]) idx = bList[h.instanceId].p;
@@ -2473,6 +3544,8 @@ button:disabled:hover{filter:none}
     updateWorker(dt);
     updateDebris(dt);
     updateAdmin(dt);
+    if (updateProd(dt)) needsRender = true;
+    if (updateDoors(dt)) needsRender = true;
     if (camGoal) {
       if (reduce) {
         controls.target.copy(camGoal.target);
